@@ -5,6 +5,8 @@
 # See the LICENSE file for details.
 import torch
 
+from stainx.backends.torch_backend import TorchBackendBase
+
 try:
     import stainx_cuda_torch
 
@@ -102,7 +104,8 @@ class ReinhardCUDA(TorchCUDABackendBase):
         if not hasattr(stainx_cuda_torch, "reinhard"):
             raise RuntimeError("stainx_cuda_torch.reinhard is not available. The CUDA extension may not be built correctly.")
 
-        return stainx_cuda_torch.reinhard(images, target_mean, target_std)
+        result = stainx_cuda_torch.reinhard(images, target_mean, target_std)
+        return TorchBackendBase.keep_constant_tiles_torch(images, result, full_scale=1.0)
 
 
 class MacenkoCUDA(TorchCUDABackendBase):
@@ -134,7 +137,9 @@ class MacenkoCUDA(TorchCUDABackendBase):
         if self._precision == "fast":
             if not hasattr(stainx_cuda_torch, "macenko_fast"):
                 raise RuntimeError("stainx_cuda_torch.macenko_fast is not available. The CUDA extension may not be built correctly.")
-            return stainx_cuda_torch.macenko_fast(images, stain_matrix, target_max_conc)
-        if not hasattr(stainx_cuda_torch, "macenko"):
-            raise RuntimeError("stainx_cuda_torch.macenko is not available. The CUDA extension may not be built correctly.")
-        return stainx_cuda_torch.macenko(images, stain_matrix, target_max_conc)
+            result = stainx_cuda_torch.macenko_fast(images, stain_matrix, target_max_conc)
+        else:
+            if not hasattr(stainx_cuda_torch, "macenko"):
+                raise RuntimeError("stainx_cuda_torch.macenko is not available. The CUDA extension may not be built correctly.")
+            result = stainx_cuda_torch.macenko(images, stain_matrix, target_max_conc)
+        return TorchBackendBase.keep_constant_tiles_torch(images, result, full_scale=255.0)

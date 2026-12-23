@@ -130,6 +130,24 @@ class TorchBackendBase:
         # Convert to original dtype
         return result.to(original_dtype)
 
+    @staticmethod
+    def keep_constant_tiles_torch(images: torch.Tensor, result: torch.Tensor, full_scale: float) -> torch.Tensor:
+        """Put single-colour tiles of NCHW ``images`` into ``result`` unchanged.
+
+        Such a tile has no spread to normalize, so what is computed for it depends
+        on float rounding, which differs between backends and devices.
+        ``full_scale`` is the value of white in ``result`` for float ``images``.
+        """
+        first = images[:, :, :1, :1]
+        # A tile of NaN or inf is not passed through: it is left as computed.
+        varied = (images != first).flatten(1).any(dim=1) | ~first.isfinite().flatten(1).all(dim=1)
+        tiles = images
+        if images.dtype != torch.uint8:
+            # At least float32: not every torch version can clamp float16 on CPU.
+            tiles = (images.to(torch.promote_types(images.dtype, torch.float32)) * full_scale).clamp(0, full_scale)
+        # ``result`` comes first so that its memory layout is kept.
+        return torch.where(varied[:, None, None, None], result, tiles.to(result.dtype))
+
 
 class HistogramMatchingTorch(TorchBackendBase):
     def __init__(self, device: str | torch.device | None = None, channel_axis: int = 1):
@@ -359,7 +377,8 @@ class ReinhardTorch(TorchBackendBase):
 
         rgb_normalized = torch.clamp(rgb_normalized, 0.0, 1.0)
 
-        return self.preserve_dtype_torch(rgb_normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=False)
+        result = self.preserve_dtype_torch(rgb_normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=False)
+        return self.keep_constant_tiles_torch(images, result, full_scale=1.0)
 
 
 class MacenkoTorch(TorchBackendBase):
@@ -584,4 +603,5 @@ class MacenkoTorch(TorchBackendBase):
             normalized[n] = float("nan")
             normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
-        return self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True)
+        result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True)
+        return self.keep_constant_tiles_torch(images, result, full_scale=255.0)
