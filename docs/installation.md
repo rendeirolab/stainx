@@ -77,6 +77,16 @@ from stainx.backends.torch_cuda_backend import CUDA_AVAILABLE
 print("torch_cuda available:", CUDA_AVAILABLE)
 ```
 
+## GPU architectures
+
+By default the extension is built for the GPUs visible at build time, plus PTX so
+that newer GPUs can run it. To choose the targets, list their compute
+capabilities in `TORCH_CUDA_ARCH_LIST` when building:
+
+```bash
+TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6+PTX" pip install .
+```
+
 ## Development installation
 
 ```bash
