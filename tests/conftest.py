@@ -6,16 +6,33 @@
 
 from __future__ import annotations
 
+import importlib.util
 import sys
+from importlib.machinery import PathFinder
 from pathlib import Path
 
 import pytest
 import torch
 
-# Ensure `src/` is importable regardless of test nesting depth
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SRC_DIR = _REPO_ROOT / "src"
-if str(_SRC_DIR) not in sys.path:
+
+
+def _has_extension(package_dir: Path) -> bool:
+    return PathFinder.find_spec("stainx_cuda_torch.stainx_cuda_torch", [str(package_dir)]) is not None
+
+
+def _only_installed_copy_has_extension() -> bool:
+    """True after a non-editable install: the compiled extension is in site-packages and not in `src/`."""
+    spec = importlib.util.find_spec("stainx_cuda_torch")
+    if spec is None or spec.origin is None:
+        return False
+    installed_dir = Path(spec.origin).parent
+    return installed_dir.parent.name in ("site-packages", "dist-packages") and _has_extension(installed_dir) and not _has_extension(_SRC_DIR / "stainx_cuda_torch")
+
+
+# Ensure `src/` is importable regardless of test nesting depth, without hiding an installed extension
+if str(_SRC_DIR) not in sys.path and not _only_installed_copy_has_extension():
     sys.path.insert(0, str(_SRC_DIR))
 
 
