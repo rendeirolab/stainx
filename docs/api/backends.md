@@ -15,6 +15,10 @@ StainX is Torch-only. Choose a backend explicitly or let auto-selection pick one
 2. CUDA device + extension loaded (`CUDA_AVAILABLE`) + `torch.cuda.is_available()` → `torch_cuda`
 3. Otherwise → `torch`
 
+If the compiled module is there but fails to load, `backend="torch_cuda"` raises
+an `ImportError` with the load error, and auto-selection falls back to `torch`
+with a `RuntimeWarning` that reports it (when `torch.cuda.is_available()`).
+
 ## Explicit selection
 
 ```python

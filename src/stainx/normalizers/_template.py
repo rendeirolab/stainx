@@ -3,6 +3,7 @@
 #
 # This software is distributed under the terms of the GNU General Public License v3 (GPLv3).
 # See the LICENSE file for details.
+import warnings
 from typing import Any
 
 import torch
@@ -19,6 +20,7 @@ class NormalizerTemplate(StainNormalizerBase):
     - ``torch``: PyTorch ops on CPU / CUDA / MPS
     - ``torch_cuda``: compiled CUDA extension (optional). Auto-select falls back to
       ``torch`` if the extension is unavailable; ``backend="torch_cuda"`` raises.
+      If the compiled module exists but fails to load, both report the load error.
     """
 
     def __init__(self, device: str | Any | None = None, backend: str | None = None):
@@ -32,9 +34,11 @@ class NormalizerTemplate(StainNormalizerBase):
         if backend is not None and backend not in _VALID_BACKENDS:
             raise ValueError(f"Unsupported backend '{backend}'. Valid backends: {sorted(_VALID_BACKENDS)}")
         if backend == "torch_cuda":
-            from stainx.backends.torch_cuda_backend import CUDA_AVAILABLE
+            from stainx.backends.torch_cuda_backend import CUDA_AVAILABLE, CUDA_LOAD_ERROR, load_error_message
 
             if not CUDA_AVAILABLE:
+                if CUDA_LOAD_ERROR is not None:
+                    raise ImportError(f"Backend 'torch_cuda' is not available. {load_error_message()} Rebuild it or use backend='torch'.") from CUDA_LOAD_ERROR
                 raise ImportError("Backend 'torch_cuda' requires the stainx_cuda_torch extension. Rebuild with CUDA/nvcc or use backend='torch'.")
         self.backend = backend or self._select_backend()
         self._backend_impl = None
@@ -55,9 +59,12 @@ class NormalizerTemplate(StainNormalizerBase):
             return "torch"
 
         from stainx.backends.torch_cuda_backend import CUDA_AVAILABLE as TORCH_CUDA_AVAILABLE
+        from stainx.backends.torch_cuda_backend import CUDA_LOAD_ERROR, load_error_message
 
         if TORCH_CUDA_AVAILABLE and torch.cuda.is_available():
             return "torch_cuda"
+        if CUDA_LOAD_ERROR is not None and torch.cuda.is_available():
+            warnings.warn(f"{load_error_message()} Using backend='torch' instead.", RuntimeWarning, stacklevel=3)
         return "torch"
 
     def _get_backend_impl(self):
