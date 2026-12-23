@@ -14,6 +14,16 @@ class TorchBackendBase:
             self.device = torch.device(device)
 
     @staticmethod
+    def _pow_input_torch(values: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+        """Input for the ``pow`` in ``torch.where(mask, pow(...), ...)``.
+
+        The backward pass also runs through ``pow`` for the values that are not
+        selected, and there a zero or negative base can make the gradient NaN, so
+        they are replaced by 1. Without a gradient that would only cost time.
+        """
+        return torch.where(mask, values, 1.0) if values.requires_grad else values
+
+    @staticmethod
     def rgb_to_lab_torch(rgb: torch.Tensor, channel_axis: int = 1) -> torch.Tensor:
         # uint8 is [0, 255]; float is assumed already in [0, 1] (do not use max()>1).
         rgb = rgb.float() / 255.0 if rgb.dtype == torch.uint8 else rgb.float()
@@ -26,7 +36,7 @@ class TorchBackendBase:
 
         # Gamma correction: sRGB to linear RGB
         mask = rgb > 0.04045
-        linear_rgb = torch.where(mask, ((rgb + 0.055) / 1.055) ** 2.4, rgb / 12.92)
+        linear_rgb = torch.where(mask, ((TorchBackendBase._pow_input_torch(rgb, mask) + 0.055) / 1.055) ** 2.4, rgb / 12.92)
 
         # RGB to XYZ conversion using einsum (highly optimized in PyTorch)
         transform_matrix = torch.tensor([[0.412453, 0.357580, 0.180423], [0.212671, 0.715160, 0.072169], [0.019334, 0.119193, 0.950227]], dtype=rgb.dtype, device=rgb.device)
@@ -39,7 +49,7 @@ class TorchBackendBase:
 
         # XYZ to LAB conversion
         mask = xyz_norm > 0.008856
-        f_xyz = torch.where(mask, torch.pow(xyz_norm, 1.0 / 3.0), 7.787 * xyz_norm + 16.0 / 116.0)
+        f_xyz = torch.where(mask, torch.pow(TorchBackendBase._pow_input_torch(xyz_norm, mask), 1.0 / 3.0), 7.787 * xyz_norm + 16.0 / 116.0)
 
         # Compute L, a, b channels vectorized (avoid separate slicing and concatenation)
         # f_xyz shape: (N, 3, H, W)
@@ -91,7 +101,7 @@ class TorchBackendBase:
         linear_rgb = torch.einsum("ij,njhw->nihw", transform_matrix, xyz)
 
         mask = linear_rgb > 0.0031308
-        rgb = torch.where(mask, 1.055 * torch.pow(linear_rgb, 1.0 / 2.4) - 0.055, 12.92 * linear_rgb)
+        rgb = torch.where(mask, 1.055 * torch.pow(TorchBackendBase._pow_input_torch(linear_rgb, mask), 1.0 / 2.4) - 0.055, 12.92 * linear_rgb)
 
         rgb = torch.clamp(rgb, 0.0, 1.0)
 
