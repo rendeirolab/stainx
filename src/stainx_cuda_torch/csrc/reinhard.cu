@@ -16,6 +16,8 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAUtils.h>
 
+#include <c10/cuda/CUDAGuard.h>
+
 // Include the pure CUDA kernels from the main csrc directory
 // Project root is in include_dirs, so we can include from csrc/
 #include "csrc/reinhard.cu"
@@ -45,6 +47,7 @@ torch::Tensor reinhard_cuda(torch::Tensor input_images, torch::Tensor reference_
                 reference_std.device());
 
     // Get device and stream
+    c10::cuda::CUDAGuard device_guard(input_images.device());  // the kernels must run on the input's device
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
     cudaError_t err     = cudaSuccess;  // Declare once at function level
 

@@ -16,6 +16,8 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAUtils.h>
 
+#include <c10/cuda/CUDAGuard.h>
+
 // Include the pure CUDA kernels from the main csrc directory
 // Project root is in include_dirs, so we can include from csrc/
 #include "csrc/histogram_matching.cu"
@@ -37,6 +39,7 @@ torch::Tensor histogram_matching_cuda(torch::Tensor input_images, torch::Tensor 
                 reference_histogram.device());
 
     // Get device and stream
+    c10::cuda::CUDAGuard device_guard(input_images.device());  // the kernels must run on the input's device
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
     // Track original dtype for output preservation

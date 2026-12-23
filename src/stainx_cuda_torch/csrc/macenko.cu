@@ -34,6 +34,7 @@
 
 #include <ATen/cuda/CUDAContext.h>
 
+#include <c10/cuda/CUDAGuard.h>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -99,6 +100,7 @@ static torch::Tensor macenko_cuda_impl(torch::Tensor input_images, torch::Tensor
     auto od_all = -torch::log((images_float * 255.0f + 1.0f) / Io_f).reshape({N, 3, P});
     auto od_pix = od_all.permute({0, 2, 1}).contiguous();  // (N, P, 3) fp32
 
+    c10::cuda::CUDAGuard device_guard(input_images.device());  // the kernels must run on the input's device
     cudaStream_t stream = at::cuda::getCurrentCUDAStream();
 
     // Pre-compute OD mask from fp32 od_pix (before any fp16 conversion).
