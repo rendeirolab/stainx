@@ -113,18 +113,12 @@ class NVCCFlagsManager:
             with contextlib.suppress(ValueError):
                 torch_cpp_ext.COMMON_NVCC_FLAGS.remove(flag)
 
-    def get_architecture_flags(self, compute_capability):
-        """Generate architecture-specific flags for the given compute capability."""
-        flags = self.BASE_FLAGS.copy()
+    def get_flags(self):
+        """Return the NVCC flags, without any architecture option.
 
-        # Format: compute_XX and sm_XX
-        major = compute_capability // 10
-        minor = compute_capability % 10
-        compute_arch = f"compute_{major}{minor}"
-        sm_arch = f"sm_{major}{minor}"
-
-        flags.extend(["-gencode", f"arch={compute_arch},code={sm_arch}"])
-        return flags
+        PyTorch adds -gencode from TORCH_CUDA_ARCH_LIST, but only if no flag here contains "arch".
+        """
+        return self.BASE_FLAGS.copy()
 
 
 class CUDAExtensionBuilder:
@@ -171,8 +165,7 @@ class CUDAExtensionBuilder:
         self.device_info.print_info()
         self.version_checker.check()
 
-        # Get architecture flags
-        nvcc_flags = self.flags_manager.get_architecture_flags(self.device_info.compute_capability)
+        nvcc_flags = self.flags_manager.get_flags()
 
         # Define source files - use relative paths from setup.py directory
         source_files = ["bindings.cpp", "histogram_matching.cu", "reinhard.cu", "macenko.cu"]
