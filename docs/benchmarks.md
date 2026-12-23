@@ -64,7 +64,7 @@ from stainx import Reinhard
 
 device = "cuda"
 batch_size = 64
-# uint8 / [0, 255] — avoid torch.randn (negative values break Macenko OD math)
+# uint8 / [0, 255] — avoid torch.randn (Macenko clamps negative values to 0)
 images = (torch.rand(batch_size, 3, 512, 512, device=device) * 255).round().to(torch.uint8)
 reference = (torch.rand(1, 3, 512, 512, device=device) * 255).round().to(torch.uint8)
 

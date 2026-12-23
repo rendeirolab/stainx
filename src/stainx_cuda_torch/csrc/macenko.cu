@@ -38,6 +38,8 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
+#include <string>
 
 // Pure CUDA kernels (cov + analytic 3x3 eigh) — no PyTorch deps
 #include "csrc/macenko.cu"
@@ -80,7 +82,8 @@ static torch::Tensor macenko_cuda_impl(torch::Tensor input_images, torch::Tensor
     if (input_images.dtype() == torch::kUInt8) {
         images_float = input_images.to(torch::kFloat32) / 255.0f;
     } else {
-        images_float = input_images.to(torch::kFloat32);
+        // Negative values are clamped to 0, below -1/255 the log is not finite.
+        images_float = input_images.to(torch::kFloat32).clamp_min(0.0f);
     }
 
     const int64_t N = images_float.size(0);
@@ -98,6 +101,22 @@ static torch::Tensor macenko_cuda_impl(torch::Tensor input_images, torch::Tensor
     // ---- fp32 optical density (keeps all intermediates small/fast) ----------
     // OD in fp32 for downstream: projection, phi, concentrations, reconstruct.
     auto od_all = -torch::log((images_float * 255.0f + 1.0f) / Io_f).reshape({N, 3, P});
+
+    // NaN and inf pixels stay NaN in the output. Every image of such a batch is normalized
+    // alone, on its finite pixels only, as a K x 1 image. amin() is NaN or -inf if any OD
+    // value is. Reading it waits for the device, so uint8 input (always finite) skips it.
+    // Test it with torch::isfinite: -ffast-math turns std::isfinite into true.
+    if (input_images.is_floating_point() && od_all.numel() > 0 && !torch::isfinite(od_all.amin()).item<bool>()) {
+        auto output = torch::full({N, 3, P}, std::numeric_limits<float>::quiet_NaN(), f32);
+        for (int64_t n = 0; n < N; ++n) {
+            auto finite = torch::isfinite(od_all[n]).all(/*dim=*/0);  // (P,)
+            auto pixels = images_float[n].reshape({3, P}).index({Slice(), finite}).reshape({1, 3, -1, 1});
+            if (pixels.size(2) < 3) { throw std::invalid_argument("Macenko needs at least 3 finite pixels per image, image " + std::to_string(n) + " has " + std::to_string(pixels.size(2))); }
+            output[n].index_put_({Slice(), finite}, macenko_cuda_impl(pixels, stain_matrix, target_max_conc, fast).reshape({3, -1}));
+        }
+        return output.reshape({N, 3, H, W}).to(input_images.scalar_type());
+    }
+
     auto od_pix = od_all.permute({0, 2, 1}).contiguous();  // (N, P, 3) fp32
 
     c10::cuda::CUDAGuard device_guard(input_images.device());  // the kernels must run on the input's device

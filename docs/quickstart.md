@@ -4,7 +4,7 @@
 
 All normalizers follow a scikit-learn-like interface with `fit()` and `transform()`.
 Use **non-negative** float tensors in `[0, 1]` (or `uint8` in `[0, 255]`). Prefer
-`torch.rand` over `torch.randn` — Macenko optical-density math rejects negative pixels.
+`torch.rand` over `torch.randn` — Macenko clamps negative pixels to 0.
 
 ```python
 import torch

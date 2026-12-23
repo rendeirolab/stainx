@@ -40,8 +40,8 @@ hundreds or thousands of images:
 
 ## Quick Example
 
-Use float tensors in `[0, 1]` (or `uint8`). Prefer `torch.rand` — Macenko does not
-accept negative pixels from `torch.randn`.
+Use float tensors in `[0, 1]` (or `uint8`). Prefer `torch.rand` — Macenko clamps
+the negative pixels from `torch.randn` to 0.
 
 ```python
 import torch
