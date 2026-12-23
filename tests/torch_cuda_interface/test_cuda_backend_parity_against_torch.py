@@ -129,3 +129,38 @@ class TestTorchCudaVsTorchParity:
         out_t = torch_n.transform(src)
         out_c = cuda_n.transform(src.cuda()).cpu()
         assert torch.allclose(out_t.float(), out_c.float(), rtol=PARITY_RTOL, atol=PARITY_ATOL)
+
+
+@pytest.mark.skipif(torch.cuda.device_count() < 2, reason="needs two CUDA devices")
+@pytest.mark.skipif(not TORCH_CUDA_AVAILABLE, reason="stainx torch_cuda extension is not available")
+class TestTorchCudaNonCurrentDevice:
+    """The extension must run on the device of its inputs, not on the current CUDA device."""
+
+    @pytest.fixture
+    def restore_current_device(self):
+        previous = torch.cuda.current_device()
+        yield
+        torch.cuda.set_device(previous)
+
+    @pytest.mark.usefixtures("restore_current_device")
+    @pytest.mark.parametrize("normalizer_cls", [HistogramMatching, Reinhard, Macenko])
+    def test_transform_when_device_is_not_current(self, normalizer_cls):
+        torch.manual_seed(7)
+        ref = (torch.rand(1, 3, 128, 128) * 255).round().to(torch.uint8)
+        src = (torch.rand(2, 3, 128, 128) * 255).round().to(torch.uint8)
+        expected = normalizer_cls(device="cpu", backend="torch").fit(ref).transform(src)
+
+        # Run once on each device first. This loads the kernels, so the launches below are immediate, and leaves other
+        # data than the expected result in recycled memory. Fitting with cuda:1 current also means that transform has
+        # no reference tensor to copy between devices, which would synchronize them.
+        for index in (0, 1):
+            torch.cuda.set_device(index)
+            normalizer = normalizer_cls(device=f"cuda:{index}", backend="torch_cuda").fit(ref.to(f"cuda:{index}"))
+            normalizer.transform(255 - src.to(f"cuda:{index}"))
+
+        torch.cuda.set_device(0)
+        torch.cuda._sleep(100_000_000)  # keeps cuda:0 busy, so work queued there by mistake finishes too late
+        out = normalizer.transform(src.to("cuda:1"))
+
+        assert torch.cuda.current_device() == 0
+        assert torch.allclose(out.cpu().float(), expected.float(), rtol=PARITY_RTOL, atol=PARITY_ATOL)
