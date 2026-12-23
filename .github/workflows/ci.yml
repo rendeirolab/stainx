@@ -3,12 +3,14 @@ name: CI
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
 
+# id-token: write, which allows publishing to PyPI, is set on the publish-pypi job only
 permissions:
-  id-token: write  # Required for OIDC authentication
   contents: read
 
 jobs:
@@ -138,6 +140,8 @@ jobs:
 
   test-linux-gpu:
     name: Test Linux GPU Python 3.12
+    # Billed runner: not for pull requests. To test a branch on the GPU, run the workflow manually on it.
+    if: github.event_name != 'pull_request'
     runs-on: linux-gpu-runner
     needs: [lint-code]
     steps:
@@ -334,8 +338,7 @@ jobs:
     name: Check Version Change
     runs-on: ubuntu-latest
     needs: [test-linux, test-linux-gpu, test-windows]
-    # Proceed if regular tests pass (GPU tests are optional with continue-on-error)
-    if: always() && needs.test-linux.result == 'success'
+    # No `if:`, so every job in `needs` must succeed. Pull requests skip the GPU job and therefore stop here.
     outputs:
       version-changed: ${{ steps.check.outputs.changed }}
     steps:
