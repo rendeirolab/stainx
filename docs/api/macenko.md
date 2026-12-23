@@ -8,6 +8,10 @@ defaults Macenko to `[0, 1]`.
 `precision="fast"` requires `backend="torch_cuda"`. Layout is **NCHW** (`C=3`) only.
 Float inputs are always treated as `[0, 1]` (no `max()>1` heuristic).
 
+Negative values are clamped to 0. Pixels with NaN or +inf are left out of the fit
+and of the statistics of each image, and stay NaN in the output. `ValueError` is
+raised when such pixels leave fewer than 3 finite ones.
+
 ::: stainx.Macenko
     options:
       docstring_style: numpy

@@ -471,10 +471,17 @@ class MacenkoTorch(TorchBackendBase):
         _N, _C, _H, _W = images_float.shape
 
         Io = 240.0
-        # Vectorize: process all images at once
-        od = -torch.log((images_float * 255.0 + 1.0) / Io)
+        # Vectorize: process all images at once. Negative values are clamped to 0, below -1/255 the log is not finite.
+        od = -torch.log((images_float.clamp(min=0) * 255.0 + 1.0) / Io)
         # Reshape to (N, 3, H*W) then combine: (3, N*H*W)
         od_combined = od.permute(1, 0, 2, 3).reshape(3, -1)
+
+        # Leave NaN and inf pixels out of the fit.
+        finite = torch.isfinite(od_combined).all(dim=0)
+        if not finite.all():
+            od_combined = od_combined[:, finite]
+            if od_combined.shape[1] < 3:
+                raise ValueError(f"Macenko needs at least 3 finite pixels to fit, got {od_combined.shape[1]}")
 
         # Transpose once: (N*H*W, 3)
         od_combined_T = od_combined.T
@@ -546,15 +553,28 @@ class MacenkoTorch(TorchBackendBase):
         if target_max_conc.ndim > 1:
             target_max_conc = target_max_conc.flatten()
 
-        # Vectorize OD computation for all images at once
-        od_all_images = -torch.log((images_float * 255.0 + 1.0) / Io)  # (N, 3, H, W)
+        # Vectorize OD computation for all images at once (negative values clamped as in fit)
+        od_all_images = -torch.log((images_float.clamp(min=0) * 255.0 + 1.0) / Io)  # (N, 3, H, W)
 
         # Pre-allocate output tensor
         normalized = torch.empty((N, C, H, W), dtype=torch.float32, device=self.device)
 
+        # False where an image has a NaN or inf pixel. Read once, so the batch waits for the device once.
+        finite_images = torch.isfinite(od_all_images).flatten(1).all(dim=1).tolist()
+
         # Process each image - loop is necessary due to variable filtered pixel counts
         for n in range(N):
             od = od_all_images[n]  # (3, H, W)
-            normalized[n] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, H, W)
+            if finite_images[n]:
+                normalized[n] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, H, W)
+                continue
+            # Normalize the finite pixels alone, as a K x 1 image. NaN and inf pixels stay NaN.
+            finite = torch.isfinite(od).all(dim=0)  # (H, W)
+            od = od[:, finite].unsqueeze(-1)
+            K = od.shape[1]
+            if K < 3:
+                raise ValueError(f"Macenko needs at least 3 finite pixels per image, image {n} has {K}")
+            normalized[n] = float("nan")
+            normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
         return self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True)
