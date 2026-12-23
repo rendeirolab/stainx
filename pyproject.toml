@@ -16,6 +16,7 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "torch>=2.0.0",
+    "numpy",
 ]
 authors = [
     { name = "Yimin Zheng", email = "yzheng@cemm.oeaw.ac.at"},
