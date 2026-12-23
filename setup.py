@@ -21,6 +21,9 @@ from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 # PyTorch wheels pin a CUDA runtime (e.g. 12.8); local nvcc may be newer (e.g. 13.0).
 torch_cpp_ext._check_cuda_version = lambda *_args, **_kwargs: None
 
+# PyTorch headers require C++20 from 2.14 on. Only major.minor is compared, so that pre-releases such as 2.14.0a0 count as 2.14.
+CXX_STD_FLAG = "-std=c++20" if tuple(map(int, torch.__version__.split(".")[:2])) >= (2, 14) else "-std=c++17"
+
 
 def get_version_from_pyproject():
     """Read version from pyproject.toml (single source of truth)."""
@@ -99,7 +102,7 @@ class NVCCFlagsManager:
 
     UNWANTED_FLAGS: ClassVar[list[str]] = ["-D__CUDA_NO_HALF_OPERATORS__", "-D__CUDA_NO_HALF_CONVERSIONS__", "-D__CUDA_NO_BFLOAT16_CONVERSIONS__", "-D__CUDA_NO_HALF2_OPERATORS__"]
 
-    BASE_FLAGS: ClassVar[list[str]] = ["--expt-relaxed-constexpr", "--use_fast_math", "-std=c++17", "-O3", "-DNDEBUG", "-Xcompiler", "-funroll-loops", "-Xcompiler", "-ffast-math", "-Xcompiler", "-finline-functions"]
+    BASE_FLAGS: ClassVar[list[str]] = ["--expt-relaxed-constexpr", "--use_fast_math", CXX_STD_FLAG, "-O3", "-DNDEBUG", "-Xcompiler", "-funroll-loops", "-Xcompiler", "-ffast-math", "-Xcompiler", "-finline-functions"]
 
     def __init__(self):
         self._remove_unwanted_flags()
@@ -183,7 +186,7 @@ class CUDAExtensionBuilder:
 
         # Try to create and build the extension
         try:
-            extension = CUDAExtension(name="stainx_cuda_torch.stainx_cuda_torch", sources=sources, include_dirs=include_dirs, define_macros=[("TARGET_CUDA_ARCH", str(self.device_info.compute_capability))], extra_compile_args={"cxx": ["-std=c++17", "-O3", "-DNDEBUG"], "nvcc": nvcc_flags}, extra_link_args=["-lcudart"])
+            extension = CUDAExtension(name="stainx_cuda_torch.stainx_cuda_torch", sources=sources, include_dirs=include_dirs, define_macros=[("TARGET_CUDA_ARCH", str(self.device_info.compute_capability))], extra_compile_args={"cxx": [CXX_STD_FLAG, "-O3", "-DNDEBUG"], "nvcc": nvcc_flags}, extra_link_args=["-lcudart"])
             return [extension]
         except (OSError, RuntimeError) as e:
             print("=" * 80)
