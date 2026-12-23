@@ -9,9 +9,16 @@ try:
     import stainx_cuda_torch
 
     CUDA_AVAILABLE = getattr(stainx_cuda_torch, "FUNCTIONS_AVAILABLE", False)
-except Exception:
+    CUDA_LOAD_ERROR = getattr(stainx_cuda_torch, "LOAD_ERROR", None)
+except Exception as error:
     stainx_cuda_torch = None  # type: ignore[assignment]
     CUDA_AVAILABLE = False
+    CUDA_LOAD_ERROR = error
+
+
+def load_error_message() -> str:
+    """Message shared by the errors and the warning that report ``CUDA_LOAD_ERROR``."""
+    return f"The stainx_cuda_torch extension failed to load ({type(CUDA_LOAD_ERROR).__name__}: {CUDA_LOAD_ERROR})."
 
 
 class TorchCUDABackendBase:
@@ -19,6 +26,8 @@ class TorchCUDABackendBase:
 
     def __init__(self, device: str | torch.device | None = None):
         if not CUDA_AVAILABLE:
+            if CUDA_LOAD_ERROR is not None:
+                raise ImportError(f"{load_error_message()} CUDA backend is not available. Use backend='torch' instead.") from CUDA_LOAD_ERROR
             raise ImportError("stainx_cuda_torch package is not installed or built. CUDA backend is not available. Use backend='torch' instead.")
 
         if device is None:

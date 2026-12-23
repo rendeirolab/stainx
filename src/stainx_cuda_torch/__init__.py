@@ -29,6 +29,7 @@ elif torch_lib_path not in os.environ["LD_LIBRARY_PATH"]:
 
 # Import the compiled CUDA extension if available and loadable
 FUNCTIONS_AVAILABLE = False
+LOAD_ERROR: Exception | None = None  # set if the compiled module is there but cannot be imported
 histogram_matching = None
 macenko = None
 macenko_fast = None
@@ -40,12 +41,13 @@ if importlib.util.find_spec(f"{__name__}.stainx_cuda_torch") is not None:
 
         if all(callable(f) for f in [histogram_matching, macenko, macenko_fast, reinhard]):
             FUNCTIONS_AVAILABLE = True
-    except Exception:
+    except Exception as error:
         # Stale/incompatible .so (ABI mismatch) — fall back to Torch backend
+        LOAD_ERROR = error
         histogram_matching = None
         macenko = None
         macenko_fast = None
         reinhard = None
         FUNCTIONS_AVAILABLE = False
 
-__all__ = ["FUNCTIONS_AVAILABLE", "histogram_matching", "macenko", "macenko_fast", "reinhard"]
+__all__ = ["FUNCTIONS_AVAILABLE", "LOAD_ERROR", "histogram_matching", "macenko", "macenko_fast", "reinhard"]
