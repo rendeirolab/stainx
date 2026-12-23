@@ -143,7 +143,7 @@ torch::Tensor histogram_matching_cuda(torch::Tensor input_images, torch::Tensor 
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_ref_cdf_kernel: ", cudaGetErrorString(err)); }
 
     // 4) Build LUT per channel from source hist + reference CDF
-    hm_build_lut_kernel<<<C, num_threads, 0, stream>>>(reinterpret_cast<const uint32_t*>(hist_u32.data_ptr<int32_t>()), ref_cdf.data_ptr<float>(), lut.data_ptr<float>(), N, H, W);
+    hm_build_lut_kernel<<<C, num_threads, 0, stream>>>(reinterpret_cast<const uint32_t*>(hist_u32.data_ptr<int32_t>()), ref_hist.data_ptr<float>(), ref_cdf.data_ptr<float>(), lut.data_ptr<float>(), N, H, W, per_channel_histograms);
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_build_lut_kernel: ", cudaGetErrorString(err)); }
 

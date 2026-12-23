@@ -223,3 +223,21 @@ class TestAgainstBaselines:
         result_chw = _hm_to_chw(normalizer.transform(src_input), channel_axis).cpu()
 
         assert torch.allclose(result_chw, skimage_chw, rtol=RTOL, atol=ATOL), f"HM mismatch vs skimage (backend={backend}, channel_axis={channel_axis}, hw={image_hw})"
+
+    @pytest.mark.parametrize(("source_max", "reference_max"), [(255, 100), (230, 200), (200, 255)])
+    def test_histogram_matching_maximum_vs_skimage(self, device, backend, source_max, reference_max):
+        # The largest source value maps to the largest reference value, exactly. The size is not a
+        # power of two and, with this seed, the float CDFs also round one level low.
+        torch.manual_seed(3)
+        reference_image = torch.randint(0, reference_max + 1, (1, 3, 321, 199), dtype=torch.uint8)
+        source_image = torch.randint(0, source_max + 1, (1, 3, 321, 199), dtype=torch.uint8)
+        converter = ChannelFormatConverter(channel_axis=1)
+        skimage_chw = torch.from_numpy(match_histograms(converter.to_hwc(source_image, squeeze_batch=True), converter.to_hwc(reference_image, squeeze_batch=True), channel_axis=-1)).float().permute(2, 0, 1)
+
+        normalizer = HistogramMatching(device=device, backend=backend)
+        normalizer.fit(reference_image.to(device))
+        result_chw = normalizer.transform(source_image.to(device)).squeeze(0).cpu().float()
+
+        top = source_image.squeeze(0) == source_max
+        assert torch.equal(result_chw[top], skimage_chw[top]), f"HM maximum mismatch vs skimage (backend={backend}, source_max={source_max}, reference_max={reference_max})"
+        assert torch.allclose(result_chw, skimage_chw, rtol=RTOL, atol=ATOL), f"HM mismatch vs skimage (backend={backend}, source_max={source_max}, reference_max={reference_max})"

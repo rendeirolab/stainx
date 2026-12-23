@@ -256,6 +256,12 @@ class HistogramMatchingTorch(TorchBackendBase):
             ref_quantiles_min = ref_quantiles[0]
             ref_quantiles_max = ref_quantiles[-1]
 
+            # Largest value present in the source and in the reference. Read from the histograms,
+            # not the CDFs: float sums round and torch.cumsum is not monotone on every device.
+            channel_ref_hist = per_channel_histograms[c] if per_channel_histograms is not None else reference_histogram
+            source_max = torch.where(source_hist_counts > 0, ref_values, 0.0).amax()
+            ref_max = torch.where(channel_ref_hist > 0, ref_values, 0.0).amax()
+
             # Vectorized searchsorted for all quantiles at once
             indices = torch.searchsorted(ref_quantiles, source_cdf, right=False)
             indices = torch.clamp(indices, 1, len(ref_quantiles) - 1)
@@ -266,7 +272,7 @@ class HistogramMatchingTorch(TorchBackendBase):
 
             # Handle edge cases: values <= min or >= max
             below_min = source_cdf <= ref_quantiles_min
-            above_max = source_cdf >= ref_quantiles_max
+            above_max = (source_cdf >= ref_quantiles_max) | (ref_values >= source_max)
 
             # Compute alpha for interpolation (avoid division by zero)
             quantile_diff = quantile_right - quantile_left
@@ -277,8 +283,9 @@ class HistogramMatchingTorch(TorchBackendBase):
 
             # Apply edge case handling
             lookup_table = torch.where(below_min, ref_values[0], lookup_table)
-            lookup_table = torch.where(above_max, ref_values[-1], lookup_table)
-            lookup_table = lookup_table.clamp(0, 255)
+            lookup_table = torch.where(above_max, ref_max, lookup_table)
+            # A non-monotone CDF can interpolate into the empty bins above ref_max.
+            lookup_table = torch.minimum(lookup_table.clamp(0, 255), ref_max)
 
             # Direct lookup: map all pixels at once using the lookup table
             # flat_channel is uint8, so values are already in [0, 255], just convert to long for indexing
