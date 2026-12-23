@@ -143,11 +143,12 @@ __global__ void hm_ref_cdf_kernel(const float* ref_hist, float* ref_cdf, int C, 
 // Build LUT for each channel based on source histogram and reference CDF.
 // Inputs:
 // - hist_u32: [C, 256] source histogram counts
+// - ref_hist: [256] or [C, 256] reference histogram (see per_channel_histograms)
 // - ref_cdf:  [C, 256] reference CDF
 // Output:
 // - lut:      [C, 256] float mapping for each uint8 value
 // Grid: dim3(C, 1, 1), block: 256 threads
-__global__ void hm_build_lut_kernel(const uint32_t* hist_u32, const float* ref_cdf, float* lut, int N, int H, int W) {
+__global__ void hm_build_lut_kernel(const uint32_t* hist_u32, const float* ref_hist, const float* ref_cdf, float* lut, int N, int H, int W, bool per_channel_histograms) {
     const int channel_idx = blockIdx.x;
     const int bin         = threadIdx.x;
 
@@ -155,6 +156,8 @@ __global__ void hm_build_lut_kernel(const uint32_t* hist_u32, const float* ref_c
     __shared__ float ref_cdf_s[HM_NUM_BINS];
     __shared__ float ref_min_s;
     __shared__ float ref_max_s;
+    __shared__ int source_top_s;  // largest value present in the source
+    __shared__ int ref_top_s;     // largest value present in the reference
 
     // Load ref CDF to shared
     if (bin < HM_NUM_BINS) { ref_cdf_s[bin] = ref_cdf[channel_idx * HM_NUM_BINS + bin]; }
@@ -170,11 +173,19 @@ __global__ void hm_build_lut_kernel(const uint32_t* hist_u32, const float* ref_c
     if (bin == 0) {
         const float inv_total = 1.0f / (float) (N * H * W + 1e-8f);
         float run             = 0.0f;
+        const float* ref_row  = ref_hist + (per_channel_histograms ? (channel_idx * HM_NUM_BINS) : 0);
+        int source_top        = 0;
+        int ref_top           = 0;
 #pragma unroll
         for (int i = 0; i < HM_NUM_BINS; ++i) {
-            run += (float) hist_u32[channel_idx * HM_NUM_BINS + i] * inv_total;
+            const uint32_t count = hist_u32[channel_idx * HM_NUM_BINS + i];
+            run += (float) count * inv_total;
             source_cdf_s[i] = run;
+            if (count > 0) source_top = i;
+            if (ref_row[i] > 0.0f) ref_top = i;
         }
+        source_top_s = source_top;
+        ref_top_s    = ref_top;
     }
     __syncthreads();
 
@@ -203,7 +214,8 @@ __global__ void hm_build_lut_kernel(const uint32_t* hist_u32, const float* ref_c
         float matched = (float) (idx - 1) + alpha;
 
         if (source_q <= ref_min) matched = 0.0f;
-        if (source_q >= ref_max) matched = (float) (HM_NUM_BINS - 1);
+        // Both largest values have quantile 1, so one maps onto the other, even when the float CDFs round below 1.
+        if (source_q >= ref_max || bin >= source_top_s) matched = (float) ref_top_s;
 
         lut[channel_idx * HM_NUM_BINS + bin] = fmaxf(0.0f, fminf(255.0f, matched));
     }
