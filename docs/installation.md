@@ -51,6 +51,30 @@ python setup.py build_ext --inplace  # optional; skipped when CUDA gates fail
 Note: bare `pip install .` can still fail if CUDA gates pass but the compile fails.
 Prefer `make install` for best-effort builds.
 
+## PyTorch version
+
+The extension is compiled against one PyTorch version, so install PyTorch first
+and StainX afterwards. `pip` then builds the extension against the installed
+PyTorch, and so does `uv pip install` inside a clone of this repository.
+
+Elsewhere `uv` builds it against the newest PyTorch. In a project, add this to
+`pyproject.toml` to build against the PyTorch of the project:
+
+```toml
+[tool.uv.extra-build-dependencies]
+stainx = [{ requirement = "torch", match-runtime = true }]
+```
+
+Without a project, or with a nightly or other unreleased PyTorch, install
+`setuptools`, `wheel` and `ninja` next to it and add `--no-build-isolation`.
+`pip` reuses a wheel that it built from PyPI, so after changing the PyTorch
+version run:
+
+```bash
+pip cache remove stainx
+pip install --force-reinstall --no-deps stainx
+```
+
 ## Verify installation
 
 ```python
