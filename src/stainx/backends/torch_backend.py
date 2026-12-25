@@ -129,13 +129,17 @@ class TorchBackendBase:
         images_uint8 = (images.float() * 255.0).clamp(0, 255).to(torch.uint8)
         return images_uint8, True
 
-    def preserve_dtype_torch(self, result: torch.Tensor, original_dtype: torch.dtype, was_uint8_or_high_range: bool = False, result_in_0_255_range: bool = False) -> torch.Tensor:
+    def preserve_dtype_torch(self, result: torch.Tensor, original_dtype: torch.dtype, was_uint8_or_high_range: bool = False, result_in_0_255_range: bool = False, round_uint8: bool = False) -> torch.Tensor:
         # If result is in [0, 1] range but we need [0, 255], scale it
         if not result_in_0_255_range and (original_dtype == torch.uint8 or was_uint8_or_high_range):
             result = (result * 255.0).clamp(0, 255)
         elif result_in_0_255_range:
             # Result is already in [0, 255], just clamp
             result = result.clamp(0, 255)
+
+        # To the nearest level: the cast alone truncates, which lowers the output by half a level on average
+        if round_uint8 and original_dtype == torch.uint8:
+            result = result.round()
 
         # Convert to original dtype
         return result.to(original_dtype)
@@ -387,7 +391,7 @@ class ReinhardTorch(TorchBackendBase):
 
         rgb_normalized = torch.clamp(rgb_normalized, 0.0, 1.0)
 
-        result = self.preserve_dtype_torch(rgb_normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=False)
+        result = self.preserve_dtype_torch(rgb_normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=False, round_uint8=True)
         return self.keep_constant_tiles_torch(images, result, full_scale=1.0)
 
 
@@ -616,5 +620,5 @@ class MacenkoTorch(TorchBackendBase):
             normalized[n] = float("nan")
             normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
-        result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True)
+        result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True, round_uint8=True)
         return self.keep_constant_tiles_torch(images, result, full_scale=255.0)

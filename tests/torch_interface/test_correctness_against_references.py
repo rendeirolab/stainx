@@ -148,7 +148,8 @@ class TestAgainstBaselines:
         normalizer._stain_matrix = fit_normalizer._stain_matrix.to(device)
         normalizer._target_max_conc = fit_normalizer._target_max_conc.to(device)
         normalizer._is_fitted = True
-        result = normalizer.transform(source_image).squeeze(0).cpu().float()
+        # torchstain truncates to integers and uint8 output is rounded, so compare the float output, truncated like torchstain's.
+        result = normalizer.transform(source_image.float() / 255.0).squeeze(0).cpu().floor()
 
         assert torch.allclose(fit_normalizer._stain_matrix.cpu().float(), baseline.HERef.float(), rtol=1e-4, atol=1e-5), f"Macenko HE mismatch (backend={backend}, hw={image_hw})"
         assert torch.allclose(fit_normalizer._target_max_conc.cpu().float().flatten(), baseline.maxCRef.float().flatten(), rtol=1e-3, atol=1e-4), f"Macenko maxC mismatch (backend={backend}, hw={image_hw})"
@@ -173,13 +174,14 @@ class TestAgainstBaselines:
         normalizer_stable._stain_matrix = fit_normalizer._stain_matrix.to(cuda_device)
         normalizer_stable._target_max_conc = fit_normalizer._target_max_conc.to(cuda_device)
         normalizer_stable._is_fitted = True
-        result_stable = normalizer_stable.transform(source_image)
+        # Float output, truncated like torchstain's (see test_macenko_vs_torchstain).
+        result_stable = normalizer_stable.transform(source_image.float() / 255.0).floor()
 
         normalizer_fast = Macenko(device=cuda_device, backend="torch_cuda", precision="fast")
         normalizer_fast._stain_matrix = fit_normalizer._stain_matrix.to(cuda_device)
         normalizer_fast._target_max_conc = fit_normalizer._target_max_conc.to(cuda_device)
         normalizer_fast._is_fitted = True
-        result_fast = normalizer_fast.transform(source_image)
+        result_fast = normalizer_fast.transform(source_image.float() / 255.0).floor()
 
         assert normalizer_stable._precision == "stable"
         assert normalizer_fast._precision == "fast"
