@@ -45,7 +45,9 @@ class StainNormalizerBase(ABC):
             images: Input images (tensor-like object from any backend).
 
         Returns:
-            Normalized images (same type as input).
+            Normalized images with the shape and dtype of the input, contiguous in
+            memory. They are on the normalizer's device (``self.device``), which is
+            not necessarily the device of the input.
         """
 
     def fit_transform(self, images: Any) -> Any:
@@ -55,7 +57,7 @@ class StainNormalizerBase(ABC):
             images: Input images (tensor-like object from any backend).
 
         Returns:
-            Normalized images (same type as input).
+            Normalized images, as from ``transform``.
         """
         self.fit(images)
         return self.transform(images)

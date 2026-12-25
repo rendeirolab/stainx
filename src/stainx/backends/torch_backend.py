@@ -155,8 +155,8 @@ class TorchBackendBase:
         if images.dtype != torch.uint8:
             # At least float32: not every torch version can clamp float16 on CPU.
             tiles = (images.to(torch.promote_types(images.dtype, torch.float32)) * full_scale).clamp(0, full_scale)
-        # ``result`` comes first so that its memory layout is kept.
-        return torch.where(varied[:, None, None, None], result, tiles.to(result.dtype))
+        # The first tensor sets the memory layout of the output: ``images`` is usually contiguous, ``result`` not always.
+        return torch.where(~varied[:, None, None, None], tiles.to(result.dtype), result)
 
 
 class HistogramMatchingTorch(TorchBackendBase):

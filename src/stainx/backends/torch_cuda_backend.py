@@ -88,6 +88,8 @@ class HistogramMatchingCUDA(TorchCUDABackendBase):
             raise RuntimeError("stainx_cuda_torch.histogram_matching is not available. The CUDA extension may not be built correctly.")
 
         result = stainx_cuda_torch.histogram_matching(images, ref_hist)
+        if images.is_floating_point():
+            result = result.to(images.dtype)  # the kernel returns float32 for every float input
 
         if needs_permute:
             result = result.permute(0, 2, 3, 1)
@@ -105,6 +107,8 @@ class ReinhardCUDA(TorchCUDABackendBase):
             raise RuntimeError("stainx_cuda_torch.reinhard is not available. The CUDA extension may not be built correctly.")
 
         result = stainx_cuda_torch.reinhard(images, target_mean, target_std)
+        if images.is_floating_point():
+            result = result.to(images.dtype)  # the kernel returns float32 for every float input
         return TorchBackendBase.keep_constant_tiles_torch(images, result, full_scale=1.0)
 
 
