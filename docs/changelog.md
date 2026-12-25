@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.7] - 2026-12-25
+
+### Fixed
+
+The first four fixes change output values.
+
+- `HistogramMatching`: the largest source value maps to the largest reference value, not to 255
+- `Reinhard`, `Macenko`: a single-colour tile is returned unchanged; before, the result depended on the backend and device
+- `Macenko`: negative pixels are clamped to 0, and NaN and +inf pixels are left out of the statistics and stay NaN in the output (before: `LinAlgError` or all-NaN output); `ValueError` is raised when fewer than 3 finite pixels remain
+- `torch_cuda`: the kernels run on the device of the input tensor, so results are also right when it is not the current GPU
+- `Reinhard` (`torch` backend): the gradient with respect to a float input is finite, not NaN
+- `Macenko` (`torch` backend): no error on CUDA under `torch.use_deterministic_algorithms(True)`
+- `fit` stores the reference statistics on the normalizer's device, not on the current GPU
+- `torch_cuda`: an extension that fails to load is reported with its load error; `backend="torch_cuda"` raises `ImportError`, auto-selection warns and uses `torch`
+- Loading the CUDA extension no longer changes `LD_LIBRARY_PATH`
+- `numpy` is declared as a runtime dependency
+- `LICENSE` holds the full GPL-3.0 text
+
+### Changed
+
+- The CUDA extension is compiled as C++20 with torch 2.14 or later
+- The CUDA build honours `TORCH_CUDA_ARCH_LIST`, and default builds include PTX
+
 ## [0.1.6] - 2026-08-09
 
 ### Added
@@ -8,6 +31,8 @@
   ([10.64898/2026.08.06.743198](https://www.biorxiv.org/content/10.64898/2026.08.06.743198v1))
 
 ## [0.1.5] - 2026-08-09
+
+Not published to PyPI: CI failed on its merge commit. Its change is part of 0.1.6.
 
 ### Added
 
