@@ -5,7 +5,7 @@
 # See the LICENSE file for details.
 import torch
 
-from stainx.backends.torch_backend import TorchBackendBase
+from stainx.backends.torch_backend import MacenkoTorch, TorchBackendBase
 
 try:
     import stainx_cuda_torch
@@ -142,4 +142,4 @@ class MacenkoCUDA(TorchCUDABackendBase):
             if not hasattr(stainx_cuda_torch, "macenko"):
                 raise RuntimeError("stainx_cuda_torch.macenko is not available. The CUDA extension may not be built correctly.")
             result = stainx_cuda_torch.macenko(images, stain_matrix, target_max_conc)
-        return TorchBackendBase.keep_constant_tiles_torch(images, result, full_scale=255.0)
+        return TorchBackendBase.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=MacenkoTorch.blank_tile_pixels_torch(images))

@@ -3,6 +3,8 @@
 #
 # This software is distributed under the terms of the GNU General Public License v3 (GPLv3).
 # See the LICENSE file for details.
+import math
+
 import torch
 
 
@@ -141,12 +143,13 @@ class TorchBackendBase:
         return result.to(original_dtype)
 
     @staticmethod
-    def keep_constant_tiles_torch(images: torch.Tensor, result: torch.Tensor, full_scale: float) -> torch.Tensor:
+    def keep_constant_tiles_torch(images: torch.Tensor, result: torch.Tensor, full_scale: float, keep_pixels: torch.Tensor | None = None) -> torch.Tensor:
         """Put single-colour tiles of NCHW ``images`` into ``result`` unchanged.
 
         Such a tile has no spread to normalize, so what is computed for it depends
         on float rounding, which differs between backends and devices.
         ``full_scale`` is the value of white in ``result`` for float ``images``.
+        ``keep_pixels`` is an (N, H, W) mask of further pixels to take from ``images``.
         """
         first = images[:, :, :1, :1]
         # A tile of NaN or inf is not passed through: it is left as computed.
@@ -155,8 +158,11 @@ class TorchBackendBase:
         if images.dtype != torch.uint8:
             # At least float32: not every torch version can clamp float16 on CPU.
             tiles = (images.to(torch.promote_types(images.dtype, torch.float32)) * full_scale).clamp(0, full_scale)
+        computed = varied[:, None, None]
+        if keep_pixels is not None:
+            computed = computed & ~keep_pixels
         # ``result`` comes first so that its memory layout is kept.
-        return torch.where(varied[:, None, None, None], result, tiles.to(result.dtype))
+        return torch.where(computed[:, None], result, tiles.to(result.dtype))
 
 
 class HistogramMatchingTorch(TorchBackendBase):
@@ -396,6 +402,24 @@ class MacenkoTorch(TorchBackendBase):
         super().__init__(device)
 
     @staticmethod
+    def blank_tile_pixels_torch(images: torch.Tensor) -> torch.Tensor:
+        """(N, H, W) mask of the finite pixels of the NCHW tiles that have no stain to normalize.
+
+        A pixel is stained if its optical density is at least beta = 0.15 in some
+        channel. Each stain is scaled by the 99th percentile of its concentration,
+        so with fewer than 1 % of stained pixels that percentile is background and
+        the scaling turns background noise into colour.
+        """
+        # -log((value + 1) / Io) >= beta up to this value, with value on the [0, 255] scale.
+        limit = 240.0 * math.exp(-0.15) - 1.0
+        if images.is_floating_point():
+            limit /= 255.0
+        finite = images.isfinite().all(dim=1)
+        stained = (images.amin(dim=1) <= limit) & finite
+        blank = 100 * stained.sum(dim=(1, 2)) < finite.sum(dim=(1, 2))
+        return blank[:, None, None] & finite
+
+    @staticmethod
     def _percentile_torch(t: torch.Tensor, q: float) -> float:
         k = 1 + round(0.01 * float(q) * (t.numel() - 1))
         if t.device.type == "cpu":
@@ -525,10 +549,17 @@ class MacenkoTorch(TorchBackendBase):
         # Transpose once: (N*H*W, 3)
         od_combined_T = od_combined.T
 
+        # With fewer stained pixels the 99th percentile of the concentrations is background.
+        num_stained = int((od_combined_T.max(dim=1)[0] >= 0.15).sum())
+        if 100 * num_stained < od_combined_T.shape[0]:
+            raise ValueError(f"Macenko cannot fit a reference without stain: at least 1 % of its pixels need an optical density of 0.15 or more in some channel, got {num_stained} of {od_combined_T.shape[0]}")
+
         # Filter by minimum OD
         od_min = od_combined_T.min(dim=1)[0]
         mask = od_min >= 0.15
         od_for_cov = od_combined_T[mask]  # (num_pixels, 3)
+        if od_for_cov.shape[0] < 3:
+            raise ValueError(f"Macenko needs at least 3 pixels with an optical density of 0.15 or more in all channels to fit, got {od_for_cov.shape[0]}")
 
         cov = self._cov_torch(od_for_cov)
 
@@ -617,4 +648,4 @@ class MacenkoTorch(TorchBackendBase):
             normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
         result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True)
-        return self.keep_constant_tiles_torch(images, result, full_scale=255.0)
+        return self.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=self.blank_tile_pixels_torch(images))
