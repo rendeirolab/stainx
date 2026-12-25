@@ -398,7 +398,10 @@ class MacenkoTorch(TorchBackendBase):
     @staticmethod
     def _percentile_torch(t: torch.Tensor, q: float) -> float:
         k = 1 + round(0.01 * float(q) * (t.numel() - 1))
-        return t.view(-1).kthvalue(k).values.item()
+        if t.device.type == "cpu":
+            return t.view(-1).kthvalue(k).values.item()
+        # Same value. kthvalue has no deterministic implementation on CUDA and MPS, and sort is faster on large CUDA tensors.
+        return t.view(-1).sort().values[k - 1].item()
 
     @staticmethod
     def _eigh_torch(cov: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
