@@ -24,6 +24,15 @@ torch_cpp_ext._check_cuda_version = lambda *_args, **_kwargs: None
 # PyTorch headers require C++20 from 2.14 on. Only major.minor is compared, so that pre-releases such as 2.14.0a0 count as 2.14.
 CXX_STD_FLAG = "-std=c++20" if tuple(map(int, torch.__version__.split(".")[:2])) >= (2, 14) else "-std=c++17"
 
+# By default an install without nvcc or without a visible GPU succeeds without the CUDA extension. With STAINX_REQUIRE_CUDA=1 it
+# fails instead, and when no GPU is visible the extension is built for TORCH_CUDA_ARCH_LIST.
+REQUIRE_CUDA = os.environ.get("STAINX_REQUIRE_CUDA", "").lower() in ("1", "true", "yes", "on")
+
+
+def stop_required_build(reason: str):
+    """Fail the build: STAINX_REQUIRE_CUDA asks for an extension that cannot be built."""
+    raise SystemExit(f"STAINX_REQUIRE_CUDA is set, but the stainx_cuda_torch extension cannot be built: {reason}.")
+
 
 def get_version_from_pyproject():
     """Read version from pyproject.toml (single source of truth)."""
@@ -132,9 +141,6 @@ class CUDAExtensionBuilder:
 
     def build(self):
         """Build the CUDA extension configuration."""
-        if not torch.cuda.is_available():
-            return []
-
         # Check if nvcc is available (required for compilation)
         import shutil
 
@@ -148,6 +154,8 @@ class CUDAExtensionBuilder:
                 nvcc_path = str(potential_nvcc)
 
         if not nvcc_path:
+            if REQUIRE_CUDA:
+                stop_required_build("nvcc was not found. Add the CUDA toolkit's bin directory to PATH, or set CUDA_HOME to the toolkit directory (often /usr/local/cuda)")
             print("=" * 80)
             print("CUDA extension build skipped: NVIDIA CUDA toolkit not found")
             print("=" * 80)
@@ -182,6 +190,8 @@ class CUDAExtensionBuilder:
             extension = CUDAExtension(name="stainx_cuda_torch.stainx_cuda_torch", sources=sources, include_dirs=include_dirs, define_macros=[("TARGET_CUDA_ARCH", str(self.device_info.compute_capability))], extra_compile_args={"cxx": [CXX_STD_FLAG, "-O3", "-DNDEBUG"], "nvcc": nvcc_flags}, extra_link_args=["-lcudart"])
             return [extension]
         except (OSError, RuntimeError) as e:
+            if REQUIRE_CUDA:
+                raise
             print("=" * 80)
             print("CUDA extension build failed")
             print("=" * 80)
@@ -244,8 +254,13 @@ if torch.cuda.is_available() and "CUDA_HOME" not in os.environ:
             os.environ["CUDA_HOME"] = str(potential_cuda_home)
             print(f"Auto-detected CUDA_HOME={os.environ['CUDA_HOME']} from nvcc at {nvcc_path}")
 
-if torch.cuda.is_available():
-    print("CUDA detected; building optional stainx_cuda_torch extension.")
+if torch.cuda.is_available() or REQUIRE_CUDA:
+    if torch.cuda.is_available():
+        print("CUDA detected; building optional stainx_cuda_torch extension.")
+    elif torch.version.cuda is None:
+        stop_required_build(f"PyTorch {torch.__version__} of the build environment is built without CUDA. To build with the installed PyTorch, pass --no-build-isolation to pip or uv")
+    elif not os.environ.get("TORCH_CUDA_ARCH_LIST"):
+        stop_required_build("PyTorch sees no CUDA GPU. To build for GPUs of another machine, list their compute capabilities in TORCH_CUDA_ARCH_LIST")
     project_root = Path(__file__).parent
     builder = CUDAExtensionBuilder(project_root)
     extensions = builder.build()

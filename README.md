@@ -45,6 +45,9 @@ pip install stainx
 
 PyPI publishes an **sdist**. Torch backends work out of the box; `torch_cuda`
 compiles locally only when the CUDA build gates are met (no prebuilt CUDA wheels).
+When they are not met, the install still succeeds, without `torch_cuda`. To make
+it fail instead, or to rebuild later, see
+[Require the CUDA extension](https://stainx.readthedocs.io/en/latest/installation/#require-the-cuda-extension).
 
 ### Install from source (recommended: Makefile)
 
