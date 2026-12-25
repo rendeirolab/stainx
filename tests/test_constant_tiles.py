@@ -53,7 +53,7 @@ def _assert_unchanged(cls, output: torch.Tensor, tile: torch.Tensor) -> None:
 @pytest.mark.parametrize(("cls", "backend", "device", "kwargs"), list(_params()))
 def test_constant_tile_is_returned_unchanged(cls, backend, device, kwargs, dtype):
     normalizer = cls(device=device, backend=backend, **kwargs).fit(_random_tile(0).to(device))
-    # One tile per call: Reinhard statistics are degenerate only if the whole batch has one colour.
+    # One tile per call, so that every colour is also checked without an ordinary tile next to it.
     for colour in COLOURS:
         tile = _constant_tile(colour)
         if dtype != torch.uint8:
