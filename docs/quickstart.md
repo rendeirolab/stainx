@@ -57,6 +57,10 @@ transform = StainNormalizerTransform(
 )
 ```
 
+A bare normalizer moves the input to its own device and returns the output there:
+with `device="cuda"`, a CPU batch comes back as a CUDA tensor. The output has the
+shape and dtype of the input and is contiguous in memory.
+
 ## Backend Selection
 
 Valid backend ids are `"torch"` and `"torch_cuda"` only:

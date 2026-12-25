@@ -107,7 +107,7 @@ class NormalizerTemplate(StainNormalizerBase):
             images: Input images (torch.Tensor).
 
         Returns:
-            Normalized images (same type as input).
+            Normalized images, as described in ``StainNormalizerBase.transform``.
         """
         if not self._is_fitted:
             raise ValueError("Must call fit() before transform()")
@@ -117,7 +117,8 @@ class NormalizerTemplate(StainNormalizerBase):
         result = backend_impl.transform(images, *reference_params)
         if hasattr(self, "normalize_to_0_1") and self.normalize_to_0_1:
             result = result / 255.0
-        return result
+        # Some paths end in a permuted view (Reinhard, channels-last histogram matching). Only those are copied.
+        return result.contiguous()
 
     def _get_backend_for_computation_torch(self):
         """Get a Torch backend instance for fit-time computation."""
