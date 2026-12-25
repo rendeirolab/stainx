@@ -39,7 +39,9 @@ class NormalizerTemplate(StainNormalizerBase):
             if not CUDA_AVAILABLE:
                 if CUDA_LOAD_ERROR is not None:
                     raise ImportError(f"Backend 'torch_cuda' is not available. {load_error_message()} Rebuild it or use backend='torch'.") from CUDA_LOAD_ERROR
-                raise ImportError("Backend 'torch_cuda' requires the stainx_cuda_torch extension. Rebuild with CUDA/nvcc or use backend='torch'.")
+                raise ImportError(
+                    "Backend 'torch_cuda' requires the stainx_cuda_torch extension, which is not built: it is compiled at install time and needs nvcc and a visible GPU. To rebuild, run 'pip cache remove stainx' and reinstall with STAINX_REQUIRE_CUDA=1 (https://stainx.readthedocs.io/en/latest/installation/), or use backend='torch'."
+                )
         self.backend = backend or self._select_backend()
         self._backend_impl = None
         self._init_algorithm_attributes()

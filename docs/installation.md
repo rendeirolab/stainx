@@ -27,6 +27,35 @@ PyPI ships an **sdist** (source distribution), not prebuilt CUDA wheels. A plain
 `pip install` gives the Torch backends. The `torch_cuda` extension compiles on
 your machine only when the CUDA build gates above are met.
 
+## Require the CUDA extension
+
+When `nvcc` is not found, or PyTorch sees no GPU, the install still succeeds, with
+the Torch backends only, and pip shows why only with `-v`. Set
+`STAINX_REQUIRE_CUDA=1` to make the install fail with the reason instead.
+
+pip and uv cache the wheel they built and install it again later, also once `nvcc`
+is there. Remove it first:
+
+```bash
+pip cache remove stainx    # uv: uv cache clean stainx
+STAINX_REQUIRE_CUDA=1 pip install stainx
+```
+
+If stainx is already installed, rebuild it against the installed PyTorch (this
+needs `setuptools` and `wheel` in the environment):
+
+```bash
+pip cache remove stainx
+STAINX_REQUIRE_CUDA=1 pip install --force-reinstall --no-deps --no-build-isolation stainx
+```
+
+Where no GPU is visible, for example in a container build or on a login node, also
+list the compute capabilities to build for:
+
+```bash
+STAINX_REQUIRE_CUDA=1 TORCH_CUDA_ARCH_LIST="8.0;8.6+PTX" pip install stainx
+```
+
 ## Install from source (recommended)
 
 ```bash
@@ -37,7 +66,7 @@ make install-dev      # + test/docs tooling
 ```
 
 The Makefile never fails the install if CUDA/`nvcc` is missing — you continue with
-the Torch backend only.
+the Torch backend only, unless `STAINX_REQUIRE_CUDA=1` is set.
 
 Equivalent pip flow:
 
