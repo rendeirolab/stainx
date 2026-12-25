@@ -121,20 +121,10 @@ class NormalizerTemplate(StainNormalizerBase):
 
     def _get_backend_for_computation_torch(self):
         """Get a Torch backend instance for fit-time computation."""
-        device_type = None
-        if hasattr(self.device, "type"):
-            device_type = self.device.type
-        elif isinstance(self.device, str):
-            device_type = self.device.split(":")[0]
-
-        device = self.device
-        if device_type == "cuda" and torch.cuda.is_available():
-            device = torch.device("cuda")
-
         torch_class = self._get_torch_class()
         kwargs = self._get_backend_kwargs()
         kwargs.pop("precision", None)  # CUDA-only kwarg; not valid for torch backend
-        return torch_class(device, **kwargs)
+        return torch_class(self.device, **kwargs)
 
     def _get_backend_kwargs(self) -> dict:
         """Override in subclasses to provide extra kwargs for backend initialization."""
