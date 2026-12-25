@@ -307,7 +307,8 @@ class TestAgainstBaselines:
         expected = torch.stack([baseline.normalize(source, stains=True)[0].permute(2, 0, 1).float() for source in sources])
 
         normalizer = Macenko(device=device, backend=backend, precision=precision).fit(references.to(device))
-        result = normalizer.transform(sources.to(device)).cpu().float()
+        # torchstain truncates to integers, so compare the float output, truncated the same way (uint8 output may be rounded).
+        result = normalizer.transform(sources.to(device).float() / 255.0).cpu().floor()
 
         assert torch.allclose(normalizer._stain_matrix.cpu().float(), baseline.HERef.float(), rtol=1e-4, atol=1e-5), f"Macenko HE mismatch (backend={backend})"
         assert torch.allclose(normalizer._target_max_conc.cpu().float(), baseline.maxCRef.float(), rtol=1e-3, atol=1e-4), f"Macenko maxC mismatch (backend={backend})"
