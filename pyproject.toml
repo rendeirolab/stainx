@@ -1,12 +1,13 @@
 [build-system]
+# torch is not listed: the backend in build_backend/ asks for it, in the installed version.
 requires = [
     "setuptools>=61.0",
     "wheel",
-    "torch>=2.0.0",
     "ninja",
     "pybind11>=2.10.0",
 ]
-build-backend = "setuptools.build_meta"
+build-backend = "stainx_build_backend"
+backend-path = ["build_backend"]
 
 [project]
 name = "stainx"
@@ -92,6 +93,11 @@ benchmark = [
 [tool.uv]
 # Benchmark group needs Python 3.11 (slideflow<3 → pandas<2; no wheels for 3.12+)
 # When syncing benchmarks, use: uv sync --group benchmark --python 3.11
+
+# uv hides the installed packages from the build backend, so uv itself has to match torch.
+# Under [tool.uv.pip], because `uv build` fails with this setting under [tool.uv].
+[tool.uv.pip]
+extra-build-dependencies = { stainx = [{ requirement = "torch", match-runtime = true }] }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

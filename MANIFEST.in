@@ -2,6 +2,7 @@
 include README.md
 include pyproject.toml
 include setup.py
+recursive-include build_backend *.py
 
 # Include source code
 recursive-include src/stainx *.py
