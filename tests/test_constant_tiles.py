@@ -4,24 +4,26 @@
 # This software is distributed under the terms of the GNU General Public License v3 (GPLv3).
 # See the LICENSE file for details.
 
-"""Reinhard and Macenko return single-colour tiles unchanged on every backend and device."""
+"""Reinhard and Macenko return single-colour tiles unchanged on every backend and device. HistogramMatching maps them as skimage does."""
 
 from __future__ import annotations
 
 import pytest
 import torch
 
-from stainx import Macenko, Reinhard, StainNormalizerTransform
+from stainx import HistogramMatching, Macenko, Reinhard, StainNormalizerTransform
 from stainx.backends.torch_cuda_backend import CUDA_AVAILABLE as TORCH_CUDA_AVAILABLE
+from tests.torch_interface.test_correctness_against_references import _skimage_matched
 
 # White, black, grey, pink, and 239 (zero optical density at Macenko's Io = 240).
 COLOURS = [(255, 255, 255), (0, 0, 0), (128, 128, 128), (230, 170, 200), (239, 239, 239)]
 
+no_mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is not available")
+no_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
+no_extension = pytest.mark.skipif(not (torch.cuda.is_available() and TORCH_CUDA_AVAILABLE), reason="torch_cuda extension unavailable")
+
 
 def _params():
-    no_mps = pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS is not available")
-    no_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is not available")
-    no_extension = pytest.mark.skipif(not (torch.cuda.is_available() and TORCH_CUDA_AVAILABLE), reason="torch_cuda extension unavailable")
     for cls in (Reinhard, Macenko):
         name = cls.__name__
         yield pytest.param(cls, "torch", "cpu", {}, id=f"{name}-torch-cpu")
@@ -71,7 +73,26 @@ def test_constant_tiles_in_a_mixed_batch(cls, backend, device, kwargs):
     assert not torch.allclose(output[:1].float(), batch[:1].float(), atol=1.0, rtol=0), "the ordinary tile must still be normalized"
 
 
-@pytest.mark.parametrize("value", [float("inf"), float("-inf")])
+@pytest.mark.parametrize(("backend", "device"), [pytest.param("torch", "cpu", id="torch-cpu"), pytest.param("torch", "mps", marks=no_mps, id="torch-mps"), pytest.param("torch", "cuda", marks=no_cuda, id="torch-cuda"), pytest.param("torch_cuda", "cuda", marks=no_extension, id="torch_cuda")])
+def test_histogram_matching_of_single_colour_images_vs_skimage(backend, device):
+    # Values up to 127, so that the largest reference value is not simply white.
+    reference = _random_tile(0) // 2
+    normalizer = HistogramMatching(device=device, backend=backend).fit(reference.to(device))
+    # A single-colour source takes the largest value of each reference channel.
+    for colour in COLOURS:
+        tile = _constant_tile(colour)
+        output = normalizer.transform(tile.to(device)).cpu().float()
+        assert torch.equal(output[0], _skimage_matched(tile[0], reference[0])), colour
+
+    # A single-colour reference gives its colour. The output is truncated and can be one grey level below it.
+    source = _random_tile(1)
+    for colour in COLOURS:
+        reference = _constant_tile(colour)
+        output = HistogramMatching(device=device, backend=backend).fit(reference.to(device)).transform(source.to(device)).cpu().float()
+        assert torch.allclose(output[0], _skimage_matched(source[0], reference[0]), rtol=0, atol=1.0), colour
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
 def test_non_finite_tile_is_not_passed_through(value):
     normalizer = Reinhard(device="cpu").fit(_random_tile(0))
     output = normalizer.transform(torch.full((1, 3, 32, 32), value))

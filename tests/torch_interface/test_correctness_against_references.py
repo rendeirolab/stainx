@@ -60,6 +60,36 @@ def _macenko_pair(image_hw: tuple[int, int], device: torch.device) -> tuple[torc
     return _synthetic_he_tile(h, w, seed=42, he_scale=1.0).to(device), _synthetic_he_tile(h, w, seed=123, he_scale=1.15).to(device)
 
 
+def _skimage_matched(source: torch.Tensor, reference: torch.Tensor) -> torch.Tensor:
+    """``skimage.exposure.match_histograms`` on (3, H, W) tensors."""
+    matched = match_histograms(source.permute(1, 2, 0).numpy(), reference.permute(1, 2, 0).numpy(), channel_axis=-1)
+    return torch.from_numpy(matched).permute(2, 0, 1).float()
+
+
+# For the batched calls: not square, and not a multiple of the 4096-pixel blocks of the CUDA histogram kernel.
+_BATCH_HW = (321, 199)
+
+
+def _noise_image(seed: int, channel_scale: tuple[float, float, float]) -> torch.Tensor:
+    """NCHW uint8 noise whose channels have different ranges, so that mixed-up channels or references show."""
+    g = torch.Generator().manual_seed(seed)
+    noise = torch.rand(1, 3, *_BATCH_HW, generator=g) * 255.0
+    return (noise * torch.tensor(channel_scale).view(1, 3, 1, 1)).round().to(torch.uint8)
+
+
+def _mirrored_batch(image: torch.Tensor) -> torch.Tensor:
+    """An NCHW image and its three mirror images as one batch.
+
+    All four have the same colours, so statistics taken over the batch equal those of each image.
+    """
+    return torch.cat([image, image.flip(-1), image.flip(-2), image.flip(-2, -1)])
+
+
+def _pooled(references: torch.Tensor) -> torch.Tensor:
+    """The pixels of all images of an NCHW batch as one (3, N * H, W) image, for a baseline that fits on one image."""
+    return torch.cat(list(references), dim=1)
+
+
 def _backend_params():
     yield pytest.param("torch", id="torch")
     if torch.cuda.is_available() and TORCH_CUDA_AVAILABLE:
@@ -241,3 +271,47 @@ class TestAgainstBaselines:
         top = source_image.squeeze(0) == source_max
         assert torch.equal(result_chw[top], skimage_chw[top]), f"HM maximum mismatch vs skimage (backend={backend}, source_max={source_max}, reference_max={reference_max})"
         assert torch.allclose(result_chw, skimage_chw, rtol=RTOL, atol=ATOL), f"HM mismatch vs skimage (backend={backend}, source_max={source_max}, reference_max={reference_max})"
+
+    def test_reinhard_batches_vs_torchstain(self, device, backend):
+        references = torch.cat([_noise_image(42, (1.0, 0.7, 0.4)), _noise_image(43, (0.5, 0.9, 1.0))])
+        sources = _mirrored_batch(_noise_image(123, (0.9, 1.0, 0.6)))
+        baseline = TorchReinhardNormalizer()
+        baseline.fit(_pooled(references))
+        expected = torch.stack([baseline.normalize(source).permute(2, 0, 1).float() for source in sources])
+
+        normalizer = Reinhard(device=device, backend=backend).fit(references.to(device))
+        result = normalizer.transform(sources.to(device)).cpu().float()
+
+        assert torch.allclose(result, expected, rtol=RTOL, atol=ATOL), f"Reinhard batch mismatch vs torchstain (backend={backend})"
+
+    def test_histogram_matching_batches_vs_skimage(self, device, backend):
+        references = torch.cat([_noise_image(42, (1.0, 0.7, 0.4)), _noise_image(43, (0.5, 0.9, 1.0))])
+        sources = _mirrored_batch(_noise_image(123, (0.9, 1.0, 0.6)))
+        expected = torch.stack([_skimage_matched(source, _pooled(references)) for source in sources])
+
+        normalizer = HistogramMatching(device=device, backend=backend).fit(references.to(device))
+        result = normalizer.transform(sources.to(device)).cpu().float()
+
+        assert torch.allclose(result, expected, rtol=RTOL, atol=ATOL), f"HM batch mismatch vs skimage (backend={backend})"
+
+    @pytest.mark.parametrize("precision", ["stable", "fast"])
+    def test_macenko_batches_vs_torchstain(self, device, backend, precision):
+        if precision == "fast" and backend != "torch_cuda":
+            pytest.skip("fast precision only applies to torch_cuda backend")
+
+        # Macenko normalizes each image on its own, so the sources can differ from each other.
+        references = torch.cat([_synthetic_he_tile(*_BATCH_HW, seed=42), _synthetic_he_tile(*_BATCH_HW, seed=43, he_scale=0.8)])
+        sources = torch.cat([_synthetic_he_tile(*_BATCH_HW, seed=seed, he_scale=he_scale) for seed, he_scale in [(123, 1.15), (7, 1.0), (8, 0.8)]])
+        baseline = TorchMacenkoNormalizer()
+        baseline.fit(_pooled(references))
+        expected = torch.stack([baseline.normalize(source, stains=True)[0].permute(2, 0, 1).float() for source in sources])
+
+        normalizer = Macenko(device=device, backend=backend, precision=precision).fit(references.to(device))
+        # torchstain truncates to integers, so compare the float output, truncated the same way (uint8 output may be rounded).
+        result = normalizer.transform(sources.to(device).float() / 255.0).cpu().floor()
+
+        assert torch.allclose(normalizer._stain_matrix.cpu().float(), baseline.HERef.float(), rtol=1e-4, atol=1e-5), f"Macenko HE mismatch (backend={backend})"
+        assert torch.allclose(normalizer._target_max_conc.cpu().float(), baseline.maxCRef.float(), rtol=1e-3, atol=1e-4), f"Macenko maxC mismatch (backend={backend})"
+        assert torch.allclose(result, expected, rtol=RTOL, atol=MACENKO_ATOL), f"Macenko batch mismatch vs torchstain (backend={backend}, precision={precision})"
+        mae = (result - expected).abs().mean(dim=(1, 2, 3)).max().item()
+        assert mae <= MACENKO_MAE, f"Macenko MAE {mae:.4f} > {MACENKO_MAE} (backend={backend}, precision={precision})"
