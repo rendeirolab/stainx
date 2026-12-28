@@ -117,8 +117,9 @@ torch::Tensor reinhard_cuda(torch::Tensor input_images, torch::Tensor reference_
     // Reshape back to (N, C, H, W)
     torch::Tensor output = rgb_normalized.view({N, H, W, 3}).permute(at::IntArrayRef({0, 3, 1, 2}));
 
-    // Preserve original dtype (uint8 stays 0–255; float stays [0,1]).
-    if (input_images.dtype() == torch::kUInt8) { output = (output * 255.0f).clamp(0.0f, 255.0f).to(torch::kUInt8); }
+    // Preserve original dtype (uint8 stays 0–255; float stays [0,1]). uint8 is rounded to the nearest
+    // level, the cast alone would truncate. lab_to_rgb_kernel has already clamped to [0, 1].
+    if (input_images.dtype() == torch::kUInt8) { output = (output * 255.0f).round().to(torch::kUInt8); }
 
     return output;
 }

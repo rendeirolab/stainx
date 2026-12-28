@@ -283,6 +283,8 @@ static torch::Tensor macenko_cuda_impl(torch::Tensor input_images, torch::Tensor
 
     // ---- final clamp + reshape (fp32, shared by both paths) -----------------
     auto rgb = torch::clamp(Io_f * torch::exp(-od_recon), 0.0f, 255.0f).reshape({N, 3, H, W});
+    // uint8 is rounded to the nearest level, the cast alone would truncate.
+    if (input_images.dtype() == torch::kUInt8) { rgb = rgb.round(); }
     return rgb.to(input_images.scalar_type());
 }
 
