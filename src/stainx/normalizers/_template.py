@@ -91,11 +91,14 @@ class NormalizerTemplate(StainNormalizerBase):
         """Fit the normalizer to reference images.
 
         Args:
-            images: Input images (torch.Tensor).
+            images: Input images (torch.Tensor), 4D, uint8 in [0, 255] or floating point in [0, 1].
 
         Returns:
             Self for method chaining.
         """
+        self._check_images(images, fitting=True)
+        if images.numel() == 0:
+            raise ValueError(f"Cannot fit on empty images, got shape {tuple(images.shape)}")
         self._compute_reference_params(images)
         self._is_fitted = True
         return self
@@ -104,7 +107,7 @@ class NormalizerTemplate(StainNormalizerBase):
         """Transform images using the fitted normalizer.
 
         Args:
-            images: Input images (torch.Tensor).
+            images: Input images (torch.Tensor), 4D, uint8 in [0, 255] or floating point in [0, 1].
 
         Returns:
             Normalized images (same type as input).
@@ -112,12 +115,29 @@ class NormalizerTemplate(StainNormalizerBase):
         if not self._is_fitted:
             raise ValueError("Must call fit() before transform()")
 
+        self._check_images(images, fitting=False)
         reference_params = self._get_reference_params()
         backend_impl = self._get_backend_impl()
-        result = backend_impl.transform(images, *reference_params)
+        # Empty input has nothing to normalize, and the CUDA kernels cannot be launched on zero pixels.
+        result = images.to(self.device).clone() if images.numel() == 0 else backend_impl.transform(images, *reference_params)
         if hasattr(self, "normalize_to_0_1") and self.normalize_to_0_1:
             result = result / 255.0
         return result
+
+    def _check_images(self, images: Any, fitting: bool) -> None:
+        """Reject input that cannot be normalized, with the same error for every backend."""
+        if not isinstance(images, torch.Tensor):
+            raise TypeError(f"images must be a torch.Tensor, got {type(images).__name__}")
+        if images.dtype != torch.uint8 and not images.is_floating_point():
+            raise TypeError(f"images must be uint8 in [0, 255] or floating point in [0, 1], got {images.dtype}")
+        if images.ndim != 4:
+            raise ValueError(f"images must be a 4D batch, got shape {tuple(images.shape)}")
+        self._check_channels(images, fitting)
+
+    def _check_channels(self, images: torch.Tensor, fitting: bool) -> None:  # noqa: ARG002
+        """Require RGB images in NCHW layout. Override in subclasses."""
+        if images.shape[1] != 3:
+            raise ValueError(f"images must have 3 (RGB) channels in dim 1, as (N, 3, H, W), got shape {tuple(images.shape)}")
 
     def _get_backend_for_computation_torch(self):
         """Get a Torch backend instance for fit-time computation."""
