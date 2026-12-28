@@ -112,7 +112,7 @@ class NormalizerTemplate(StainNormalizerBase):
             images: Input images (torch.Tensor), 4D, uint8 in [0, 255] or floating point in [0, 1].
 
         Returns:
-            Normalized images (same type as input).
+            Normalized images, as described in ``StainNormalizerBase.transform``.
         """
         if not self._is_fitted:
             raise ValueError("Must call fit() before transform()")
@@ -124,7 +124,8 @@ class NormalizerTemplate(StainNormalizerBase):
         result = images.to(self.device).clone() if images.numel() == 0 else backend_impl.transform(images, *reference_params)
         if hasattr(self, "normalize_to_0_1") and self.normalize_to_0_1:
             result = result / 255.0
-        return result
+        # Some paths end in a permuted view (Reinhard, channels-last histogram matching). Only those are copied.
+        return result.contiguous()
 
     def _check_images(self, images: Any, fitting: bool) -> None:
         """Reject input that cannot be normalized, with the same error for every backend."""
