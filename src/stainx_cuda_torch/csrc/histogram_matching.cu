@@ -47,14 +47,15 @@ torch::Tensor histogram_matching_cuda(torch::Tensor input_images, torch::Tensor 
     bool needs_scale_back            = false;
     bool was_uint8_or_high_range     = false;
 
-    int N                        = input_images.size(0);
-    int C                        = input_images.size(1);
-    int H                        = input_images.size(2);
-    int W                        = input_images.size(3);
-    int num_bins                 = 256;
-    int total_pixels_per_channel = N * H * W;
-    int num_threads              = THREADS_PER_BLOCK;
-    cudaError_t err              = cudaSuccess;  // Declare once at function level
+    int N                = input_images.size(0);
+    int C                = input_images.size(1);
+    int H                = input_images.size(2);
+    int W                = input_images.size(3);
+    int num_bins         = 256;
+    int num_planes       = N * C;  // every channel of every image has its own histogram and lookup table
+    int pixels_per_plane = H * W;
+    int num_threads      = THREADS_PER_BLOCK;
+    cudaError_t err      = cudaSuccess;  // Declare once at function level
 
     // Check input range and convert to uint8 if needed
     torch::Tensor images_uint8;
@@ -107,36 +108,34 @@ torch::Tensor histogram_matching_cuda(torch::Tensor input_images, torch::Tensor 
     // Allocate output tensor
     torch::Tensor output = torch::empty({N, C, H, W}, torch::TensorOptions().dtype(torch::kFloat32).device(input_images.device()));
 
-    // Choose blocks per channel based on workload (kernel uses pixels_per_block=4096).
+    // Choose blocks per plane based on workload (kernel uses pixels_per_block=4096).
     // Calculate required blocks to process all pixels.
-    // Note: Memory usage is C * blocks_per_channel * 256 * 4 bytes for partial_hist.
+    // Note: Memory usage is num_planes * blocks_per_plane * 256 * 4 bytes for partial_hist.
     // For worst case (e.g., 3 channels, 65536 blocks): ~200 MB, which is acceptable.
     const int pixels_per_block = 4096;
-    int blocks_per_channel     = (total_pixels_per_channel + pixels_per_block - 1) / pixels_per_block;
-    if (blocks_per_channel < 1) blocks_per_channel = 1;
+    int blocks_per_plane       = (pixels_per_plane + pixels_per_block - 1) / pixels_per_block;
+    if (blocks_per_plane < 1) blocks_per_plane = 1;
     // Removed cap: previous cap of 2048 was too restrictive and caused incorrect results
     // for large inputs (only ~6% of pixels were processed). Memory usage is reasonable
     // even without the cap.
 
     // Temporary buffers
-    // partial_hist: [C, blocks_per_channel, 256] int32 (used as uint32)
-    torch::Tensor partial_hist = torch::empty({C, blocks_per_channel, num_bins}, torch::TensorOptions().dtype(torch::kInt32).device(input_images.device()));
-    // hist_u32: [C, 256] int32 (used as uint32)
-    torch::Tensor hist_u32 = torch::empty({C, num_bins}, torch::TensorOptions().dtype(torch::kInt32).device(input_images.device()));
+    // partial_hist: [num_planes, blocks_per_plane, 256] int32 (used as uint32)
+    torch::Tensor partial_hist = torch::empty({num_planes, blocks_per_plane, num_bins}, torch::TensorOptions().dtype(torch::kInt32).device(input_images.device()));
+    // hist_u32: [num_planes, 256] int32 (used as uint32)
+    torch::Tensor hist_u32 = torch::empty({num_planes, num_bins}, torch::TensorOptions().dtype(torch::kInt32).device(input_images.device()));
     // ref_cdf: [C, 256] float32
     torch::Tensor ref_cdf = torch::empty({C, num_bins}, torch::TensorOptions().dtype(torch::kFloat32).device(input_images.device()));
-    // lut: [C, 256] float32
-    torch::Tensor lut = torch::empty({C, num_bins}, torch::TensorOptions().dtype(torch::kFloat32).device(input_images.device()));
+    // lut: [num_planes, 256] float32
+    torch::Tensor lut = torch::empty({num_planes, num_bins}, torch::TensorOptions().dtype(torch::kFloat32).device(input_images.device()));
 
-    // 1) Partial histograms (many blocks per channel)
-    dim3 grid_partial(blocks_per_channel, C, 1);
-    hm_partial_hist_kernel<<<grid_partial, num_threads, 0, stream>>>(images_uint8.data_ptr<uint8_t>(), reinterpret_cast<uint32_t*>(partial_hist.data_ptr<int32_t>()), N, C, H, W, blocks_per_channel);
+    // 1) Partial histograms (many blocks per plane)
+    hm_partial_hist_kernel<<<num_planes * blocks_per_plane, num_threads, 0, stream>>>(images_uint8.data_ptr<uint8_t>(), reinterpret_cast<uint32_t*>(partial_hist.data_ptr<int32_t>()), pixels_per_plane, blocks_per_plane);
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_partial_hist_kernel: ", cudaGetErrorString(err)); }
 
-    // 2) Reduce partials -> final histogram per channel
-    dim3 grid_reduce(1, C, 1);
-    hm_reduce_hist_kernel<<<grid_reduce, num_threads, 0, stream>>>(reinterpret_cast<const uint32_t*>(partial_hist.data_ptr<int32_t>()), reinterpret_cast<uint32_t*>(hist_u32.data_ptr<int32_t>()), C, blocks_per_channel);
+    // 2) Reduce partials -> final histogram per plane
+    hm_reduce_hist_kernel<<<num_planes, num_threads, 0, stream>>>(reinterpret_cast<const uint32_t*>(partial_hist.data_ptr<int32_t>()), reinterpret_cast<uint32_t*>(hist_u32.data_ptr<int32_t>()), blocks_per_plane);
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_reduce_hist_kernel: ", cudaGetErrorString(err)); }
 
@@ -145,15 +144,15 @@ torch::Tensor histogram_matching_cuda(torch::Tensor input_images, torch::Tensor 
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_ref_cdf_kernel: ", cudaGetErrorString(err)); }
 
-    // 4) Build LUT per channel from source hist + reference CDF
-    hm_build_lut_kernel<<<C, num_threads, 0, stream>>>(reinterpret_cast<const uint32_t*>(hist_u32.data_ptr<int32_t>()), ref_hist.data_ptr<float>(), ref_cdf.data_ptr<float>(), lut.data_ptr<float>(), N, H, W, per_channel_histograms);
+    // 4) Build LUT per plane from its source hist + reference CDF
+    hm_build_lut_kernel<<<num_planes, num_threads, 0, stream>>>(reinterpret_cast<const uint32_t*>(hist_u32.data_ptr<int32_t>()), ref_hist.data_ptr<float>(), ref_cdf.data_ptr<float>(), lut.data_ptr<float>(), C, pixels_per_plane, per_channel_histograms);
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_build_lut_kernel: ", cudaGetErrorString(err)); }
 
     // 5) Apply LUT across all pixels
     int total_pixels = N * C * H * W;
     int num_blocks   = (total_pixels + num_threads - 1) / num_threads;
-    hm_apply_lut_kernel<<<num_blocks, num_threads, 0, stream>>>(images_uint8.data_ptr<uint8_t>(), output.data_ptr<float>(), lut.data_ptr<float>(), N, C, H, W);
+    hm_apply_lut_kernel<<<num_blocks, num_threads, 0, stream>>>(images_uint8.data_ptr<uint8_t>(), output.data_ptr<float>(), lut.data_ptr<float>(), pixels_per_plane, total_pixels);
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in hm_apply_lut_kernel: ", cudaGetErrorString(err)); }
 
