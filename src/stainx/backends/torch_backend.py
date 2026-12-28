@@ -174,8 +174,19 @@ class HistogramMatchingTorch(TorchBackendBase):
         super().__init__(device)
         self.channel_axis = channel_axis
 
+    @staticmethod
+    def _bincount_256_torch(values: torch.Tensor) -> torch.Tensor:
+        """256-bin counts of ``uint8`` values, on their device.
+
+        Counted on the CPU for MPS: before torch 2.16 the MPS ``bincount`` slows down
+        as more pixels share a bin, and takes seconds on a single-colour background.
+        """
+        if values.device.type == "mps":
+            return torch.bincount(values.cpu(), minlength=256).to(values.device)
+        return torch.bincount(values, minlength=256)
+
     def compute_histogram_256_torch(self, channel: torch.Tensor) -> torch.Tensor:
-        counts = torch.bincount(channel, minlength=256).float()
+        counts = self._bincount_256_torch(channel).float()
         return counts / (counts.sum() + 1e-8)
 
     @staticmethod
@@ -186,8 +197,13 @@ class HistogramMatchingTorch(TorchBackendBase):
             # Atomic adds are slow on CUDA: one bincount, with the values of row n in the bins 256 n to 256 n + 255.
             offsets = 256 * torch.arange(n, device=values.device).view(n, 1)
             return torch.bincount((values + offsets).view(-1), minlength=256 * n).view(n, 256).float()
+        device = values.device
+        if device.type == "mps" and torch.__version__ < (2, 13):
+            # The MPS scatter_add_ of these versions slows down as more pixels share a bin: hundreds of
+            # milliseconds for a batch of tiles, seconds for a single-colour background. Count on the CPU.
+            values = values.cpu()
         counts = torch.zeros((n, 256), dtype=torch.int32, device=values.device)
-        return counts.scatter_add_(1, values, torch.ones_like(values, dtype=torch.int32)).float()
+        return counts.scatter_add_(1, values, torch.ones_like(values, dtype=torch.int32)).float().to(device)
 
     def compute_reference_histograms_torch(self, images: torch.Tensor) -> tuple[list, list, list, torch.Tensor]:
         # Normalize to channels-first format for processing
@@ -208,7 +224,7 @@ class HistogramMatchingTorch(TorchBackendBase):
             hist_256 = self.compute_histogram_256_torch(flat_channel)
             ref_histograms_256.append(hist_256)
 
-            counts = torch.bincount(flat_channel, minlength=256).float()
+            counts = self._bincount_256_torch(flat_channel).float()
             nonzero_idx = torch.nonzero(counts, as_tuple=False).squeeze(-1)
             if len(nonzero_idx) > 0:
                 vals = nonzero_idx.float()
@@ -412,6 +428,11 @@ class ReinhardTorch(TorchBackendBase):
 
 
 class MacenkoTorch(TorchBackendBase):
+    # On MPS, tiles with fewer pixels than this are transformed on the CPU. Each tile needs
+    # several round trips to the device (data-dependent indexing, CPU linear algebra), which
+    # for small tiles cost more time than the GPU saves on the pixels.
+    _MPS_MIN_PIXELS = 1024 * 1024
+
     def __init__(self, device: str | torch.device | None = None):
         super().__init__(device)
 
@@ -610,6 +631,10 @@ class MacenkoTorch(TorchBackendBase):
         return stain_matrix.to(out_device), max_conc.to(out_device)
 
     def transform(self, images: torch.Tensor, stain_matrix: torch.Tensor, target_max_conc: torch.Tensor) -> torch.Tensor:
+        if self.device.type == "mps" and images.ndim == 4 and images.shape[2] * images.shape[3] < self._MPS_MIN_PIXELS:
+            # Same output as with device="cpu". Plain .cpu(): a non-blocking copy from MPS can be read before it is done.
+            return MacenkoTorch("cpu").transform(images.cpu(), stain_matrix.cpu(), target_max_conc.cpu()).to(self.device)
+
         images = images.to(self.device, non_blocking=True)
         stain_matrix = stain_matrix.to(self.device, non_blocking=True)
         target_max_conc = target_max_conc.to(self.device, non_blocking=True)
