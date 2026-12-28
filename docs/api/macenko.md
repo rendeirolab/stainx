@@ -5,7 +5,11 @@ Macenko stain-matrix normalization. Low-level `normalize_to_0_1` defaults to
 [`StainNormalizerTransform`](transform.md) for training pipelines — that path
 defaults Macenko to `[0, 1]`.
 A tile of a single colour has no stain plane and is returned unchanged, on the
-output scale set by `normalize_to_0_1`.
+output scale set by `normalize_to_0_1`. So is a tile without stain, where fewer
+than 1 % of the pixels have an optical density of 0.15 or more in any channel
+(a value of 205 or less on the [0, 255] scale). `fit` raises `ValueError` for
+such a reference, and for one with fewer than 3 pixels that reach 0.15 in all
+channels.
 
 `precision="fast"` requires `backend="torch_cuda"`. Layout is **NCHW** (`C=3`) only.
 Float inputs are always treated as `[0, 1]` (no `max()>1` heuristic).
