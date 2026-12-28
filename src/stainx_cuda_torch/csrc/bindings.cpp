@@ -14,6 +14,7 @@
 #include <torch/extension.h>
 
 #include <pybind11/pybind11.h>
+#include <torch/version.h>
 
 // Forward declarations from CUDA files
 torch::Tensor histogram_matching_cuda(torch::Tensor input_images, torch::Tensor reference_histogram);
@@ -26,6 +27,9 @@ torch::Tensor macenko_cuda_fast(torch::Tensor input_images, torch::Tensor stain_
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.doc() = "StainX CUDA backend for GPU-accelerated stain normalization (PyTorch interface)";
+
+    // The torch release this module is compiled against. The package does not use it under another minor release.
+    m.attr("torch_version") = TORCH_VERSION;
 
     // Bind CUDA implementations
     m.def("histogram_matching", &histogram_matching_cuda, "Histogram matching CUDA");

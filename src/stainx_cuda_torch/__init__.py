@@ -7,7 +7,7 @@ import importlib.util
 from importlib.metadata import PackageNotFoundError, version
 
 # Has to come before the compiled module: importing torch loads the libraries that the module links against.
-import torch  # noqa: F401
+import torch
 
 
 def _get_version():
@@ -30,6 +30,13 @@ reinhard = None
 
 if importlib.util.find_spec(f"{__name__}.stainx_cuda_torch") is not None:
     try:
+        from . import stainx_cuda_torch as _compiled
+
+        # PyTorch's C++ ABI changes between minor releases: a build against 2.12 loads under 2.13 and misreads tensor shapes.
+        _built_with = getattr(_compiled, "torch_version", "unknown")
+        if _built_with.split(".")[:2] != torch.__version__.split(".")[:2]:
+            raise ImportError(f"it was built with torch {_built_with} and the installed torch is {torch.__version__}")
+
         from .stainx_cuda_torch import histogram_matching, macenko, macenko_fast, reinhard
 
         if all(callable(f) for f in [histogram_matching, macenko, macenko_fast, reinhard]):
