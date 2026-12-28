@@ -432,6 +432,8 @@ class MacenkoTorch(TorchBackendBase):
     # several round trips to the device (data-dependent indexing, CPU linear algebra), which
     # for small tiles cost more time than the GPU saves on the pixels.
     _MPS_MIN_PIXELS = 1024 * 1024
+    # The most pixels the CUDA path normalizes at once (32 tiles of 256 x 256), which bounds its temporary memory.
+    _PIXELS_PER_CHUNK = 2**21
 
     def __init__(self, device: str | torch.device | None = None):
         super().__init__(device)
@@ -455,8 +457,13 @@ class MacenkoTorch(TorchBackendBase):
         return blank[:, None, None] & finite
 
     @staticmethod
+    def _percentile_rank(count: int, q: float) -> int:
+        """1-based rank of the ``q``-th percentile among ``count`` values."""
+        return 1 + round(0.01 * float(q) * (count - 1))
+
+    @staticmethod
     def _percentile_torch(t: torch.Tensor, q: float) -> float:
-        k = 1 + round(0.01 * float(q) * (t.numel() - 1))
+        k = MacenkoTorch._percentile_rank(t.numel(), q)
         if t.device.type == "cpu":
             return t.view(-1).kthvalue(k).values.item()
         # Same value. kthvalue has no deterministic implementation on CUDA and MPS, and sort is faster on large CUDA tensors.
@@ -557,6 +564,79 @@ class MacenkoTorch(TorchBackendBase):
         rgb_recon = torch.clamp(rgb_recon, 0, 255)
 
         return rgb_recon.reshape(3, H, W)
+
+    @staticmethod
+    def _apply_matrices_torch(matrices: torch.Tensor, pixels: torch.Tensor) -> torch.Tensor:
+        """``matmul`` of matrices (N, K, C) and pixels (N, C, M), one elementwise op per channel.
+
+        ``matmul`` itself is several times slower on CUDA for a few rows and many pixels.
+        """
+        result = matrices[:, :, :1] * pixels[:, :1]
+        for c in range(1, pixels.shape[1]):
+            result = torch.addcmul(result, matrices[:, :, c : c + 1], pixels[:, c : c + 1])
+        return result
+
+    @staticmethod
+    def _ranked_values_torch(values: torch.Tensor, ranks: list[int], largest: bool) -> torch.Tensor:
+        """The ``ranks[n]``-th smallest (or largest) value of row ``n``, from one ``topk`` for all rows."""
+        top = values.topk(max(ranks), dim=1, largest=largest).values
+        return top.gather(1, torch.tensor(ranks, device=values.device)[:, None] - 1)[:, 0]
+
+    def _process_batch_torch(self, od: torch.Tensor, blank: list[bool], stain_matrix: torch.Tensor, target_max_conc: torch.Tensor, beta: float, alpha: float, Io: float) -> tuple[torch.Tensor, list[int]]:
+        """``_process_single_image_torch`` for finite images ``od`` of shape (N, 3, M) together, without gradients.
+
+        Used on CUDA, where one call per image waits for the device at every step and solves for the
+        concentrations on the CPU. ``blank`` marks the images that are returned unchanged, so their result
+        is not used.
+
+        Returns the images as (N, 3, M) and the indices of those to process one at a time instead:
+        fewer than 3 pixels above beta, or stain vectors so close that rounding decides the result.
+        """
+        M = od.shape[2]
+        mask = od.amin(dim=1) >= beta
+
+        # The covariance is computed as in _process_single_image_torch: float32 on the CPU, one image at a time,
+        # from its pixels above beta. Summed another way, the result of a near-degenerate image changes.
+        filtered = [(image.T[:0] if skip else image.T[keep]).cpu() for image, keep, skip in zip(od, mask, blank, strict=True)]
+        sizes = [len(pixels) if len(pixels) >= 3 else 0 for pixels in filtered]
+        # Explicit dtype and device: torch.set_default_dtype and torch.set_default_device must not change them.
+        identity = torch.eye(3, dtype=od.dtype, device="cpu")
+        _, eigvecs = self._eigh_torch(torch.stack([self._cov_torch(pixels) if size else identity for pixels, size in zip(filtered, sizes, strict=True)]))
+        eigvecs = eigvecs[:, :, [1, 2]].to(od.device)
+
+        That = self._apply_matrices_torch(eigvecs.transpose(1, 2), od)
+        # Detached, here and below: the percentiles are constants in forward-mode autograd too.
+        phi = torch.atan2(That[:, 1], That[:, 0]).detach()
+
+        # Percentiles of phi over the pixels above beta. The others are moved past the end that is not read.
+        # An image without a covariance uses all pixels, which keeps the arithmetic finite.
+        mask |= torch.tensor([not size for size in sizes], device=od.device)[:, None]
+        counts = [size or M for size in sizes]
+        min_phi = self._ranked_values_torch(torch.where(mask, phi, float("inf")), [self._percentile_rank(count, alpha) for count in counts], largest=False)
+        max_phi = self._ranked_values_torch(torch.where(mask, phi, float("-inf")), [count - self._percentile_rank(count, 100 - alpha) + 1 for count in counts], largest=True)
+
+        vMin = torch.matmul(eigvecs, torch.stack((torch.cos(min_phi), torch.sin(min_phi)), dim=1)[:, :, None])
+        vMax = torch.matmul(eigvecs, torch.stack((torch.cos(max_phi), torch.sin(max_phi)), dim=1)[:, :, None])
+        HE_source = torch.where(vMin[:, :1] > vMax[:, :1], torch.cat((vMin, vMax), dim=2), torch.cat((vMax, vMin), dim=2)).cpu()
+
+        # lstsq is linear in its right-hand side, so solving for the identity on the CPU gives the 2 x 3 matrix that
+        # takes OD to concentrations. One call per image: in torch 2.9, batched gelsy is wrong for some rank-deficient ones.
+        solvers = torch.stack([self._lstsq_torch(he, identity) for he in HE_source]).to(od.device)
+        concentrations = self._apply_matrices_torch(solvers, od)
+
+        # 99th percentile of each concentration over all pixels, counted from the top.
+        max_conc = concentrations.detach().topk(M - self._percentile_rank(M, 99) + 1, dim=2).values[:, :, -1]
+
+        od_recon = torch.matmul(stain_matrix, concentrations * (target_max_conc / max_conc)[:, :, None])
+
+        # Rounding decides the result where the two stain vectors are nearly parallel (condition number above 100)
+        # or have nearly the same red component, which is what orders them.
+        cosine = (HE_source[:, :, 0] * HE_source[:, :, 1]).sum(dim=1).abs()
+        clear = (cosine <= 0.9998) & ((HE_source[:, 0, 0] - HE_source[:, 0, 1]).abs() >= 1e-3)
+        redo = [n for n, (size, skip, ok) in enumerate(zip(sizes, blank, clear.tolist(), strict=True)) if not skip and not (size and ok)]
+
+        # Convert back to RGB
+        return torch.clamp(Io * torch.exp(-od_recon), 0, 255), redo
 
     def compute_reference_stain_matrix_torch(self, images: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         images_float = self.normalize_to_float_torch(images)
@@ -671,20 +751,36 @@ class MacenkoTorch(TorchBackendBase):
         # False where an image has a NaN or inf pixel. Read once, so the batch waits for the device once.
         finite_images = torch.isfinite(od_all_images).flatten(1).all(dim=1).tolist()
 
-        # Process each image - loop is necessary due to variable filtered pixel counts
-        for n in range(N):
-            od = od_all_images[n]  # (3, H, W)
-            if finite_images[n]:
-                normalized[n] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, H, W)
-                continue
-            # Normalize the finite pixels alone, as a K x 1 image. NaN and inf pixels stay NaN.
-            finite = torch.isfinite(od).all(dim=0)  # (H, W)
-            od = od[:, finite].unsqueeze(-1)
-            K = od.shape[1]
-            if K < 3:
-                raise ValueError(f"Macenko needs at least 3 finite pixels per image, image {n} has {K}")
-            normalized[n] = float("nan")
-            normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
+        blank_pixels = self.blank_tile_pixels_torch(images)
+
+        # With gradients, the images are processed one at a time.
+        needs_grad = torch.is_grad_enabled() and (od_all_images.requires_grad or stain_matrix.requires_grad or target_max_conc.requires_grad)
+
+        if od_all_images.device.type == "cuda" and H * W >= 3 and all(finite_images) and not needs_grad:
+            # All images together, in chunks.
+            blank = blank_pixels.flatten(1).any(dim=1).tolist()
+            chunk = max(1, self._PIXELS_PER_CHUNK // (H * W))
+            for start in range(0, N, chunk):
+                od = od_all_images[start : start + chunk]
+                result, redo = self._process_batch_torch(od.flatten(2), blank[start : start + chunk], stain_matrix, target_max_conc, beta, alpha, Io)
+                normalized[start : start + chunk] = result.reshape(-1, 3, H, W)
+                for n in redo:
+                    normalized[start + n] = self._process_single_image_torch(od[n], stain_matrix, target_max_conc, beta, alpha, Io, H, W)
+        else:
+            # Process each image - loop is necessary due to variable filtered pixel counts
+            for n in range(N):
+                od = od_all_images[n]  # (3, H, W)
+                if finite_images[n]:
+                    normalized[n] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, H, W)
+                    continue
+                # Normalize the finite pixels alone, as a K x 1 image. NaN and inf pixels stay NaN.
+                finite = torch.isfinite(od).all(dim=0)  # (H, W)
+                od = od[:, finite].unsqueeze(-1)
+                K = od.shape[1]
+                if K < 3:
+                    raise ValueError(f"Macenko needs at least 3 finite pixels per image, image {n} has {K}")
+                normalized[n] = float("nan")
+                normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
         result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True, round_uint8=True)
-        return self.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=self.blank_tile_pixels_torch(images))
+        return self.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=blank_pixels)
