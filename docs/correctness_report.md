@@ -21,6 +21,9 @@ Audit of StainX Torch backends against project oracles in
 | Histogram Matching | skimage | `atol=1` | — |
 | Macenko | torchstain 1.4.1 | `atol=2` | HE/maxC `allclose`; MAE ≤ `0.35`; **synthetic** Beer–Lambert H&E tiles (not random RGB) |
 
+torchstain truncates to integers, while StainX rounds `uint8` output. The Macenko
+pixel gates therefore use the float output, truncated the same way.
+
 ## Backend matrix (since 0.1.0)
 
 | Backend | Engine | Notes |

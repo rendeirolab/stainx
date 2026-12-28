@@ -24,6 +24,7 @@ class Macenko(NormalizerTemplate):
         Backend name (``"torch"`` or ``"torch_cuda"``).  Auto-selects when None.
     normalize_to_0_1 : bool, optional
         If True, divide output by 255.0 so the result is in [0, 1].
+        ``uint8`` input then gives ``float32`` output.
     precision : str, optional
         Numerical precision mode for the CUDA backend only.
         ``"stable"`` (default) — fp64 cov/eigh + fp32 pixels.

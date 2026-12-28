@@ -125,14 +125,16 @@ __global__ void lab_to_rgb_kernel(const float* lab, float* rgb, int num_pixels) 
 }
 
 // Kernel for statistics matching in LAB space
-__global__ void statistics_matching_kernel(const float* lab_input, float* lab_output, const float* ref_mean, const float* ref_std, const float* src_mean, const float* src_std, int num_pixels) {
+// src_mean and src_std are [N, 3]: every image of pixels_per_image pixels is matched with its own statistics
+__global__ void statistics_matching_kernel(const float* lab_input, float* lab_output, const float* ref_mean, const float* ref_std, const float* src_mean, const float* src_std, int pixels_per_image, int num_pixels) {
     int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx < num_pixels) {
-        int base_idx = idx * 3;
+        int base_idx  = idx * 3;
+        int stats_idx = (idx / pixels_per_image) * 3;
 
         for (int c = 0; c < 3; c++) {
             float src_val            = lab_input[base_idx + c];
-            float normalized         = (src_val - src_mean[c]) / (src_std[c] + 1e-8f);
+            float normalized         = (src_val - src_mean[stats_idx + c]) / (src_std[stats_idx + c] + 1e-8f);
             lab_output[base_idx + c] = normalized * ref_std[c] + ref_mean[c];
         }
     }

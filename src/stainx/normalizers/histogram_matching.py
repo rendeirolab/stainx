@@ -33,6 +33,15 @@ class HistogramMatching(NormalizerTemplate):
         """Provide channel_axis for backend initialization."""
         return {"channel_axis": self.channel_axis}
 
+    def _check_channels(self, images: Any, fitting: bool) -> None:
+        """Matching is per channel: fit takes any number of channels, transform needs as many as the reference had."""
+        if fitting:
+            return
+        axis = 3 if self.channel_axis in (-1, 3) else 1
+        channels = len(self._ref_histograms_256)
+        if images.shape[axis] != channels:
+            raise ValueError(f"images must have as many channels as the reference ({channels}) in dim {axis}, got shape {tuple(images.shape)}")
+
     def _compute_reference_params(self, images: Any) -> None:
         backend = self._get_backend_for_computation_torch()
         (self._ref_vals, self._ref_cdf, self._ref_histograms_256, self._reference_histogram) = backend.compute_reference_histograms_torch(images)

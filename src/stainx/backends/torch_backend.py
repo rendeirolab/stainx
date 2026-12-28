@@ -131,13 +131,17 @@ class TorchBackendBase:
         images_uint8 = (images.float() * 255.0).clamp(0, 255).to(torch.uint8)
         return images_uint8, True
 
-    def preserve_dtype_torch(self, result: torch.Tensor, original_dtype: torch.dtype, was_uint8_or_high_range: bool = False, result_in_0_255_range: bool = False) -> torch.Tensor:
+    def preserve_dtype_torch(self, result: torch.Tensor, original_dtype: torch.dtype, was_uint8_or_high_range: bool = False, result_in_0_255_range: bool = False, round_uint8: bool = False) -> torch.Tensor:
         # If result is in [0, 1] range but we need [0, 255], scale it
         if not result_in_0_255_range and (original_dtype == torch.uint8 or was_uint8_or_high_range):
             result = (result * 255.0).clamp(0, 255)
         elif result_in_0_255_range:
             # Result is already in [0, 255], just clamp
             result = result.clamp(0, 255)
+
+        # To the nearest level: the cast alone truncates, which lowers the output by half a level on average
+        if round_uint8 and original_dtype == torch.uint8:
+            result = result.round()
 
         # Convert to original dtype
         return result.to(original_dtype)
@@ -161,8 +165,8 @@ class TorchBackendBase:
         computed = varied[:, None, None]
         if keep_pixels is not None:
             computed = computed & ~keep_pixels
-        # ``result`` comes first so that its memory layout is kept.
-        return torch.where(computed[:, None], result, tiles.to(result.dtype))
+        # The first tensor sets the memory layout of the output: ``images`` is usually contiguous, ``result`` not always.
+        return torch.where(~computed[:, None], tiles.to(result.dtype), result)
 
 
 class HistogramMatchingTorch(TorchBackendBase):
@@ -173,6 +177,17 @@ class HistogramMatchingTorch(TorchBackendBase):
     def compute_histogram_256_torch(self, channel: torch.Tensor) -> torch.Tensor:
         counts = torch.bincount(channel, minlength=256).float()
         return counts / (counts.sum() + 1e-8)
+
+    @staticmethod
+    def compute_image_histograms_256_torch(values: torch.Tensor) -> torch.Tensor:
+        """Counts of 0 to 255 in every row of the int64 tensor ``values`` (N, M), as float (N, 256)."""
+        n = values.shape[0]
+        if values.device.type == "cuda":
+            # Atomic adds are slow on CUDA: one bincount, with the values of row n in the bins 256 n to 256 n + 255.
+            offsets = 256 * torch.arange(n, device=values.device).view(n, 1)
+            return torch.bincount((values + offsets).view(-1), minlength=256 * n).view(n, 256).float()
+        counts = torch.zeros((n, 256), dtype=torch.int32, device=values.device)
+        return counts.scatter_add_(1, values, torch.ones_like(values, dtype=torch.int32)).float()
 
     def compute_reference_histograms_torch(self, images: torch.Tensor) -> tuple[list, list, list, torch.Tensor]:
         # Normalize to channels-first format for processing
@@ -259,15 +274,15 @@ class HistogramMatchingTorch(TorchBackendBase):
             ref_hist_norm = reference_histogram.float() / (reference_histogram.float().sum() + 1e-8)
             precomputed_ref_cdf = torch.cumsum(ref_hist_norm, dim=0)
 
+        # Every image has its own source histogram and lookup table, so that its output does not depend on the rest of
+        # the batch
         for c in range(C):
-            channel = images_uint8[:, c, :, :]
-            flat_channel = channel.reshape(-1)
-            num_pixels = flat_channel.numel()
+            flat_channel = images_uint8[:, c, :, :].reshape(N, H * W).long()
 
-            # Build source histogram for all 256 values (much faster than unique)
-            source_hist_counts = torch.bincount(flat_channel, minlength=256).float()
-            source_hist = source_hist_counts / (num_pixels + 1e-8)
-            source_cdf = torch.cumsum(source_hist, dim=0)
+            # Build source histograms (N, 256) for all 256 values (much faster than unique)
+            source_hist_counts = self.compute_image_histograms_256_torch(flat_channel)
+            source_hist = source_hist_counts / (H * W + 1e-8)
+            source_cdf = torch.cumsum(source_hist, dim=1)
 
             # Get reference quantiles for this channel
             if precomputed_ref_cdfs is not None and c < len(precomputed_ref_cdfs):
@@ -293,7 +308,7 @@ class HistogramMatchingTorch(TorchBackendBase):
             # Largest value present in the source and in the reference. Read from the histograms,
             # not the CDFs: float sums round and torch.cumsum is not monotone on every device.
             channel_ref_hist = per_channel_histograms[c] if per_channel_histograms is not None else reference_histogram
-            source_max = torch.where(source_hist_counts > 0, ref_values, 0.0).amax()
+            source_max = torch.where(source_hist_counts > 0, ref_values, 0.0).amax(dim=1, keepdim=True)
             ref_max = torch.where(channel_ref_hist > 0, ref_values, 0.0).amax()
 
             # Vectorized searchsorted for all quantiles at once
@@ -321,9 +336,8 @@ class HistogramMatchingTorch(TorchBackendBase):
             # A non-monotone CDF can interpolate into the empty bins above ref_max.
             lookup_table = torch.minimum(lookup_table.clamp(0, 255), ref_max)
 
-            # Direct lookup: map all pixels at once using the lookup table
-            # flat_channel is uint8, so values are already in [0, 255], just convert to long for indexing
-            matched_channel = lookup_table[flat_channel.long()].reshape(N, H, W)
+            # Direct lookup: map all pixels at once, each image with its own lookup table
+            matched_channel = torch.gather(lookup_table, 1, flat_channel).reshape(N, H, W)
             matched_channels.append(matched_channel)
 
         matched = torch.stack(matched_channels, dim=1)
@@ -382,9 +396,9 @@ class ReinhardTorch(TorchBackendBase):
 
         lab = self.rgb_to_lab_torch(images_float, channel_axis=1)
 
-        # Compute mean and std for all channels at once (vectorized)
-        lab_mean = lab.mean(dim=(0, 2, 3), keepdim=True)
-        lab_std = lab.std(dim=(0, 2, 3), keepdim=True)
+        # Mean and std of every image on its own, so that its output does not depend on the rest of the batch
+        lab_mean = lab.mean(dim=(2, 3), keepdim=True)
+        lab_std = lab.std(dim=(2, 3), keepdim=True)
 
         # Vectorized normalization across all channels
         lab_normalized = ((lab - lab_mean) / (lab_std + 1e-8)) * reference_std + reference_mean
@@ -393,7 +407,7 @@ class ReinhardTorch(TorchBackendBase):
 
         rgb_normalized = torch.clamp(rgb_normalized, 0.0, 1.0)
 
-        result = self.preserve_dtype_torch(rgb_normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=False)
+        result = self.preserve_dtype_torch(rgb_normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=False, round_uint8=True)
         return self.keep_constant_tiles_torch(images, result, full_scale=1.0)
 
 
@@ -647,5 +661,5 @@ class MacenkoTorch(TorchBackendBase):
             normalized[n] = float("nan")
             normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
-        result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True)
+        result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True, round_uint8=True)
         return self.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=self.blank_tile_pixels_torch(images))

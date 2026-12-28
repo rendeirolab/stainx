@@ -78,12 +78,13 @@ torch::Tensor reinhard_cuda(torch::Tensor input_images, torch::Tensor reference_
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in rgb_to_lab_kernel: ", cudaGetErrorString(err), ". Input shape: (", N, ", ", C, ", ", H, ", ", W, ")"); }
 
-    // Compute source mean and std in LAB space
+    // Compute source mean and std in LAB space, of every image on its own so that its output does not depend on the
+    // rest of the batch
     torch::Tensor lab_reshaped = lab_flat.view({N, H, W, 3}).permute(at::IntArrayRef({0, 3, 1, 2}));  // (N, 3, H, W)
 
     // Compute mean and std using PyTorch operations (more efficient than custom kernel for this)
-    torch::Tensor src_mean = lab_reshaped.mean({0, 2, 3});  // (3,)
-    torch::Tensor src_std  = lab_reshaped.std({0, 2, 3});   // (3,)
+    torch::Tensor src_mean = lab_reshaped.mean({2, 3}).contiguous();  // (N, 3)
+    torch::Tensor src_std  = lab_reshaped.std({2, 3}).contiguous();   // (N, 3)
 
     // Prepare reference mean and std
     torch::Tensor ref_mean = reference_mean.to(torch::kFloat32).contiguous();
@@ -99,7 +100,7 @@ torch::Tensor reinhard_cuda(torch::Tensor input_images, torch::Tensor reference_
     // Normalize LAB values to match reference statistics
     torch::Tensor lab_normalized = torch::empty_like(lab_flat);
 
-    statistics_matching_kernel<<<num_blocks, num_threads, 0, stream>>>(lab_flat.data_ptr<float>(), lab_normalized.data_ptr<float>(), ref_mean.data_ptr<float>(), ref_std.data_ptr<float>(), src_mean.data_ptr<float>(), src_std.data_ptr<float>(), num_pixels);
+    statistics_matching_kernel<<<num_blocks, num_threads, 0, stream>>>(lab_flat.data_ptr<float>(), lab_normalized.data_ptr<float>(), ref_mean.data_ptr<float>(), ref_std.data_ptr<float>(), src_mean.data_ptr<float>(), src_std.data_ptr<float>(), H * W, num_pixels);
     err = cudaGetLastError();
     if (err != cudaSuccess) { TORCH_CHECK(false, "CUDA error in statistics_matching_kernel: ", cudaGetErrorString(err), ". Input shape: (", N, ", ", C, ", ", H, ", ", W, ")"); }
 
@@ -117,8 +118,9 @@ torch::Tensor reinhard_cuda(torch::Tensor input_images, torch::Tensor reference_
     // Reshape back to (N, C, H, W)
     torch::Tensor output = rgb_normalized.view({N, H, W, 3}).permute(at::IntArrayRef({0, 3, 1, 2}));
 
-    // Preserve original dtype (uint8 stays 0–255; float stays [0,1]).
-    if (input_images.dtype() == torch::kUInt8) { output = (output * 255.0f).clamp(0.0f, 255.0f).to(torch::kUInt8); }
+    // Preserve original dtype (uint8 stays 0–255; float stays [0,1]). uint8 is rounded to the nearest
+    // level, the cast alone would truncate. lab_to_rgb_kernel has already clamped to [0, 1].
+    if (input_images.dtype() == torch::kUInt8) { output = (output * 255.0f).round().to(torch::kUInt8); }
 
     return output;
 }
