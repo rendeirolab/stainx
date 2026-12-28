@@ -77,6 +77,23 @@ from stainx.backends.torch_cuda_backend import CUDA_AVAILABLE
 print("torch_cuda available:", CUDA_AVAILABLE)
 ```
 
+## PyTorch version of the CUDA extension
+
+The compiled extension works with the PyTorch minor release that it was built
+with: a build against 2.9.0 also runs with 2.9.1, but not with 2.10. With another
+release, `backend="torch_cuda"` raises `ImportError`, and `device="cuda"` warns
+and uses the `torch` backend. Rebuild the extension after you change PyTorch:
+
+```bash
+# source checkout
+rm -rf build && python setup.py build_ext --inplace
+# installed from PyPI (needs setuptools and wheel in the environment)
+pip install --force-reinstall --no-deps --no-cache-dir --no-build-isolation stainx
+```
+
+The last two flags stop pip from reusing a cached wheel and from building against
+a newer PyTorch in an isolated environment.
+
 ## GPU architectures
 
 By default the extension is built for the GPUs visible at build time, plus PTX so
