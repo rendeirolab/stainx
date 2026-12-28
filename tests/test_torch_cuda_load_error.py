@@ -75,6 +75,7 @@ def test_extension_not_built_does_not_warn(tmp_path):
     result = _run_with_extension_package(tmp_path, compiled_module=None)
 
     assert "requires the stainx_cuda_torch extension" in result["error"]
+    assert "STAINX_REQUIRE_CUDA=1" in result["error"]  # says how to rebuild
     assert result["cause"] is None
     assert result["backend"] == "torch"
     assert result["warnings"] == []
