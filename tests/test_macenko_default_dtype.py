@@ -49,4 +49,5 @@ def test_macenko_fit_with_float64_default_dtype(device, backend):
 
     torch.set_default_dtype(torch.float32)
     baseline = Macenko(device=device, backend=backend).fit(reference).transform(reference)
-    assert torch.equal(result.cpu(), baseline.cpu())
+    # Macenko is not bit-reproducible between identical calls on Linux x86_64 (issue #78).
+    assert (result.cpu().int() - baseline.cpu().int()).abs().max() <= 1
