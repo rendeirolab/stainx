@@ -691,10 +691,12 @@ class MacenkoTorch(TorchBackendBase):
         max_phi = self._percentile_torch(phi, 100 - alpha)
 
         device = stain_vectors.device
-        cos_min = torch.cos(torch.tensor(min_phi, device=device))
-        sin_min = torch.sin(torch.tensor(min_phi, device=device))
-        cos_max = torch.cos(torch.tensor(max_phi, device=device))
-        sin_max = torch.sin(torch.tensor(max_phi, device=device))
+        # Match the stain vectors' dtype: torch.tensor() of a Python float follows
+        # the default dtype, which is float64 after torch.set_default_dtype(torch.float64).
+        cos_min = torch.cos(torch.tensor(min_phi, dtype=stain_vectors.dtype, device=device))
+        sin_min = torch.sin(torch.tensor(min_phi, dtype=stain_vectors.dtype, device=device))
+        cos_max = torch.cos(torch.tensor(max_phi, dtype=stain_vectors.dtype, device=device))
+        sin_max = torch.sin(torch.tensor(max_phi, dtype=stain_vectors.dtype, device=device))
 
         vMin = torch.matmul(stain_vectors, torch.stack((cos_min, sin_min))).unsqueeze(1)
         vMax = torch.matmul(stain_vectors, torch.stack((cos_max, sin_max))).unsqueeze(1)
