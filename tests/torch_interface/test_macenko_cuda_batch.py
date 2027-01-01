@@ -39,10 +39,11 @@ def _mixed_batch() -> torch.Tensor:
 
 
 def _nearly_one_colour() -> torch.Tensor:
-    """A float tile of two colours less than a uint8 level apart, so the two stain vectors are nearly parallel."""
+    """A float tile of three colours less than a uint8 level apart, so the two stain vectors are nearly parallel."""
     colour = torch.tensor([150.0, 60.0, 140.0]).reshape(1, 3, 1, 1) / 255.0
     tile = colour.repeat(1, 1, 64, 64)
     tile[..., 32:] += 0.001 * (torch.tensor([90.0, 40.0, 170.0]).reshape(3, 1, 1) / 255.0 - colour[0])
+    tile[:, 1, 0, 0] += 0.0001  # With only two colours the tile would be returned unchanged.
     return tile
 
 
