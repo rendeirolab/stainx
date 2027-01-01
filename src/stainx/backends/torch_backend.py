@@ -439,6 +439,16 @@ class MacenkoTorch(TorchBackendBase):
         super().__init__(device)
 
     @staticmethod
+    def _at_most_two_colours(images: torch.Tensor) -> torch.Tensor:
+        """One bool per tile, True if it has at most two colours."""
+        pixels = images.detach().flatten(2)
+        different = (pixels != pixels[:, :, :1]).any(dim=1)
+        # On a tile of a single colour, argmax picks the first pixel again.
+        index = different.to(torch.uint8).argmax(dim=1)
+        second = pixels.gather(2, index[:, None, None].expand(-1, 3, 1))
+        return ~(different & (pixels != second).any(dim=1)).any(dim=1)
+
+    @staticmethod
     def blank_tile_pixels_torch(images: torch.Tensor) -> torch.Tensor:
         """(N, H, W) mask of the finite pixels of the NCHW tiles that have no stain to normalize.
 
@@ -751,20 +761,23 @@ class MacenkoTorch(TorchBackendBase):
         normalized = torch.empty((N, C, H, W), dtype=torch.float32, device=self.device)
 
         # False where an image has a NaN or inf pixel. Read once, so the batch waits for the device once.
-        finite_images = torch.isfinite(od_all_images).flatten(1).all(dim=1).tolist()
+        finite_mask = torch.isfinite(od_all_images).flatten(1).all(dim=1)
 
-        blank_pixels = self.blank_tile_pixels_torch(images)
+        # One or two colours do not determine a stain plane. Even if we discard the
+        # result, backpropagating through eigh can give NaN gradients.
+        low_colour = finite_mask & self._at_most_two_colours(images)
+        keep_pixels = self.blank_tile_pixels_torch(images) | low_colour[:, None, None]
+        finite_images, skip = torch.stack((finite_mask, keep_pixels.flatten(1).any(dim=1))).tolist()
 
         # With gradients, the images are processed one at a time.
         needs_grad = torch.is_grad_enabled() and (od_all_images.requires_grad or stain_matrix.requires_grad or target_max_conc.requires_grad)
 
         if od_all_images.device.type == "cuda" and H * W >= 3 and all(finite_images) and not needs_grad:
             # All images together, in chunks.
-            blank = blank_pixels.flatten(1).any(dim=1).tolist()
             chunk = max(1, self._PIXELS_PER_CHUNK // (H * W))
             for start in range(0, N, chunk):
                 od = od_all_images[start : start + chunk]
-                result, redo = self._process_batch_torch(od.flatten(2), blank[start : start + chunk], stain_matrix, target_max_conc, beta, alpha, Io)
+                result, redo = self._process_batch_torch(od.flatten(2), skip[start : start + chunk], stain_matrix, target_max_conc, beta, alpha, Io)
                 normalized[start : start + chunk] = result.reshape(-1, 3, H, W)
                 for n in redo:
                     normalized[start + n] = self._process_single_image_torch(od[n], stain_matrix, target_max_conc, beta, alpha, Io, H, W)
@@ -772,6 +785,9 @@ class MacenkoTorch(TorchBackendBase):
             # Process each image - loop is necessary due to variable filtered pixel counts
             for n in range(N):
                 od = od_all_images[n]  # (3, H, W)
+                if finite_images[n] and skip[n]:
+                    normalized[n] = 0  # Replaced by the original pixels below.
+                    continue
                 if finite_images[n]:
                     normalized[n] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, H, W)
                     continue
@@ -785,4 +801,4 @@ class MacenkoTorch(TorchBackendBase):
                 normalized[n][:, finite] = self._process_single_image_torch(od, stain_matrix, target_max_conc, beta, alpha, Io, K, 1).squeeze(-1)
 
         result = self.preserve_dtype_torch(normalized, original_dtype, was_uint8_or_high_range, result_in_0_255_range=True, round_uint8=True)
-        return self.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=blank_pixels)
+        return self.keep_constant_tiles_torch(images, result, full_scale=255.0, keep_pixels=keep_pixels)
