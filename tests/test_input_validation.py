@@ -69,6 +69,12 @@ def test_empty_batch_gives_empty_batch(cls, backend, device, dtype):
     assert (output.shape, output.dtype, output.device.type) == (empty.shape, dtype, device)
 
 
+@pytest.mark.parametrize("channel_axis", [0, 2, -2, 7])
+def test_histogram_matching_rejects_invalid_channel_axis(channel_axis):
+    with pytest.raises(ValueError, match="Unsupported channel_axis"):
+        HistogramMatching(device="cpu", backend="torch", channel_axis=channel_axis)
+
+
 @pytest.mark.parametrize("channel_axis", [1, -1])
 @pytest.mark.parametrize(("backend", "device"), list(_backends()))
 def test_histogram_matching_needs_as_many_channels_as_the_reference(backend, device, channel_axis):

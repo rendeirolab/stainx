@@ -6,10 +6,12 @@
 from typing import Any
 
 from stainx.normalizers._template import NormalizerTemplate
+from stainx.utils import ChannelFormatConverter
 
 
 class HistogramMatching(NormalizerTemplate):
     def __init__(self, device: Any | None = None, backend: str | None = None, channel_axis: int = 1):
+        ChannelFormatConverter.validate_channel_axis(channel_axis)
         self.channel_axis = channel_axis
         super().__init__(device=device, backend=backend)
 

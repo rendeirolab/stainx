@@ -38,10 +38,13 @@ class ChannelFormatConverter:
     # Mapping of channel_axis to format information
     _CHANNEL_AXIS_FORMAT: ClassVar[dict[int, dict[str, Any]]] = {1: {"is_channels_first": True, "permute_to_hwc": (1, 2, 0)}, -3: {"is_channels_first": True, "permute_to_hwc": (1, 2, 0)}, -1: {"is_channels_first": False, "permute_to_hwc": None}, 3: {"is_channels_first": False, "permute_to_hwc": None}}
 
-    def __init__(self, channel_axis: int = 1):
-        if channel_axis not in self._CHANNEL_AXIS_FORMAT:
-            raise ValueError(f"Unsupported channel_axis={channel_axis}. Valid values: {sorted(self._CHANNEL_AXIS_FORMAT)}")
+    @classmethod
+    def validate_channel_axis(cls, channel_axis: int) -> None:
+        if channel_axis not in cls._CHANNEL_AXIS_FORMAT:
+            raise ValueError(f"Unsupported channel_axis={channel_axis}. Valid values: {sorted(cls._CHANNEL_AXIS_FORMAT)}")
 
+    def __init__(self, channel_axis: int = 1):
+        self.validate_channel_axis(channel_axis)
         self.channel_axis = channel_axis
         format_info = self._CHANNEL_AXIS_FORMAT[channel_axis]
         self.is_channels_first = format_info["is_channels_first"]
